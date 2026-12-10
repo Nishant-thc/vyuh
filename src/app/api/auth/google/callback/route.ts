@@ -1,0 +1,151 @@
+import crypto from "crypto";
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/db";
+import { assertPermission, buildAuthContextForUserId, getCurrentUser } from "@/lib/auth/rbac";
+import { createUserSession, getSessionUserId } from "@/lib/auth/session";
+import { encryptSecret } from "@/lib/crypto";
+import { recordAuditEvent } from "@/lib/audit";
+import {
+  exchangeGoogleCode,
+  GOOGLE_OAUTH_SCOPES,
+  listGoogleProperties,
+} from "@/lib/connectors/google";
+
+export async function GET(request: Request) {
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
+  const { searchParams } = new URL(request.url);
+  const code = searchParams.get("code");
+  const state = searchParams.get("state");
+  const error = searchParams.get("error");
+
+  if (error) {
+    return NextResponse.redirect(
+      `${baseUrl}/connect?error=${encodeURIComponent(`Google OAuth denied: ${error}`)}`
+    );
+  }
+
+  const cookieStore = await cookies();
+  const expectedState = cookieStore.get("o_plus_google_oauth_state")?.value;
+  cookieStore.delete("o_plus_google_oauth_state");
+
+  if (!code || !state || state !== expectedState) {
+    return NextResponse.redirect(
+      `${baseUrl}/connect?error=${encodeURIComponent(
+        "Invalid or expired OAuth state. Please try connecting Google again."
+      )}`
+    );
+  }
+
+  const isSignupMode = state.startsWith("signup:");
+
+  try {
+    const exchanged = await exchangeGoogleCode(code);
+    const props = await listGoogleProperties(exchanged.accessToken);
+
+    let activeUser;
+    const existingSessionUserId = await getSessionUserId();
+
+    if (isSignupMode && !existingSessionUserId) {
+      // 1-Click Sign-Up / Sign-In with Google: find or create User + Org
+      let dbUser = await prisma.user.findUnique({
+        where: { email: exchanged.email.toLowerCase() },
+      });
+
+      if (!dbUser) {
+        const slugBase = exchanged.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+        const org = await prisma.organisation.create({
+          data: {
+            name: `${exchanged.name}'s Workspace`,
+            slug: `${slugBase || "agency"}-${crypto.randomBytes(3).toString("hex")}`,
+          },
+        });
+
+        dbUser = await prisma.user.create({
+          data: {
+            orgId: org.id,
+            email: exchanged.email.toLowerCase(),
+            name: exchanged.name,
+            title: "Workspace Owner",
+            role: "OWNER",
+            status: "ACTIVE",
+          },
+        });
+      }
+
+      await createUserSession(dbUser.id);
+      activeUser = await buildAuthContextForUserId(dbUser.id);
+      if (!activeUser) throw new Error("Failed to initialize user session");
+    } else {
+      activeUser = await getCurrentUser();
+      assertPermission(activeUser, "manage_sources");
+    }
+
+    const encryptedCredentials = encryptSecret(
+      JSON.stringify({
+        accessToken: exchanged.accessToken,
+        refreshToken: exchanged.refreshToken,
+        expiresAt: Date.now() + exchanged.expiresIn * 1000,
+      })
+    );
+
+    const existingConn = await prisma.sourceConnection.findFirst({
+      where: {
+        orgId: activeUser.orgId,
+        provider: "GOOGLE",
+        accountEmail: exchanged.email,
+      },
+    });
+
+    if (existingConn) {
+      await prisma.sourceConnection.update({
+        where: { id: existingConn.id },
+        data: {
+          status: "CONNECTED",
+          errorMessage: null,
+          lastSuccessAt: new Date(),
+          encryptedCredentials,
+          metadataJson: JSON.stringify(props),
+        },
+      });
+    } else {
+      await prisma.sourceConnection.create({
+        data: {
+          orgId: activeUser.orgId,
+          provider: "GOOGLE",
+          accountEmail: exchanged.email,
+          scopes: GOOGLE_OAUTH_SCOPES.join(" "),
+          status: "CONNECTED",
+          lastSuccessAt: new Date(),
+          tokenEncryptedRef: `aes256gcm://db/google/${exchanged.email}`,
+          encryptedCredentials,
+          metadataJson: JSON.stringify(props),
+        },
+      });
+    }
+
+    await recordAuditEvent({
+      orgId: activeUser.orgId,
+      userId: activeUser.id,
+      channel: "UI",
+      action: isSignupMode ? "GOOGLE_1CLICK_SIGNUP_CONNECTED" : "GOOGLE_OAUTH_CONNECTED",
+      target: exchanged.email,
+      metadata: {
+        gscPropertiesFound: props.gscSites.length,
+        ga4PropertiesFound: props.ga4Properties.length,
+      },
+    });
+
+    return NextResponse.redirect(
+      `${baseUrl}/connect?google=connected&gsc=${props.gscSites.length}&ga4=${props.ga4Properties.length}`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Google connection failed";
+    return NextResponse.redirect(
+      `${baseUrl}/connect?error=${encodeURIComponent(msg)}`
+    );
+  }
+}

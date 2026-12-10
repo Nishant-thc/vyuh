@@ -1,0 +1,724 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Organisation {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+
+  users             User[]
+  clients           Client[]
+  sourceConnections SourceConnection[]
+  mcpSessions       McpSession[]
+  auditLogs         AuditLog[]
+}
+
+model User {
+  id              String   @id @default(cuid())
+  orgId           String
+  email           String   @unique
+  name            String
+  title           String?
+  passwordHash    String?
+  role            String   @default("CONTRIBUTOR") // OWNER | ADMIN | CONTRIBUTOR | VIEWER | CLIENT_VIEWER
+  status          String   @default("ACTIVE") // ACTIVE | REVOKED
+  permissionsJson String   @default("{}")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organisation     Organisation         @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  sessions         UserSession[]
+  clientAccess     UserClientAccess[]
+  mcpSessions      McpSession[]
+  approvalRequests McpApprovalRequest[]
+  auditLogs        AuditLog[]
+}
+
+model UserSession {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+}
+
+model UserClientAccess {
+  id          String   @id @default(cuid())
+  userId      String
+  clientId    String
+  accessLevel String   @default("EDIT") // READ | EDIT | ADMIN
+  createdAt   DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientId])
+  @@index([userId])
+  @@index([clientId])
+}
+
+model McpSession {
+  id          String    @id @default(cuid())
+  orgId       String
+  userId      String
+  clientApp   String    @default("Claude")
+  label       String?
+  tokenHash   String    @unique
+  tokenPrefix String
+  scopes      String    @default("mcp:read mcp:propose")
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  organisation Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+}
+
+model McpApprovalRequest {
+  id                  String    @id @default(cuid())
+  userId              String
+  clientId            String
+  siteId              String?
+  actionType          String // CREATE_NOTE | RESOLVE_ALERT | ASSIGN_TASK | DRAFT_GBP_REPLY
+  title               String
+  summary             String
+  payloadJson         String
+  status              String    @default("PENDING") // PENDING | APPROVED | REJECTED | EXECUTED
+  reviewedBy          String?
+  reviewedAt          DateTime?
+  executionResultJson String?
+  createdAt           DateTime  @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, status])
+  @@index([userId])
+}
+
+model Client {
+  id               String   @id @default(cuid())
+  orgId            String
+  name             String
+  slug             String   @unique
+  industry         String?
+  groupName        String   @default("Core Accounts")
+  brandedTermsJson String   @default("[]")
+  brandBookJson    String   @default("{}")
+  brandingJson     String   @default("{}")
+  portalEnabled    Boolean  @default(false)
+  isDemo           Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  organisation     Organisation         @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userAccess       UserClientAccess[]
+  sites            Site[]
+  keywordBuckets   KeywordBucket[]
+  gbpLocations     GbpLocation[]
+  socialProfiles   SocialProfile[]
+  serpObservations SerpObservation[]
+  approvalRequests McpApprovalRequest[]
+  reports          ClientReport[]
+  shareLinks       ShareLink[]
+
+  @@index([orgId, isDemo])
+}
+
+model Site {
+  id           String    @id @default(cuid())
+  clientId     String
+  hostname     String
+  gscProperty  String
+  ga4Property  String?
+  bingProperty String?
+  timezone     String    @default("Asia/Kolkata")
+  status       String    @default("ACTIVE")
+  pinned       Boolean   @default(false)
+  lastSyncAt   DateTime?
+  syncStatus         String    @default("HEALTHY") // HEALTHY | SYNCING | STALE | NEEDS_RECONNECT | ERROR
+  syncError          String?
+  logServerType      String? // CLOUDFLARE | NGINX_APACHE | CLOUDFRONT_VERCEL
+  logIngestTokenHash String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  client         Client               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  dailyTotals    GscDailyTotal[]
+  queryFacts     GscQueryFact[]
+  pageFacts      GscPageFact[]
+  dimensionFacts GscDimensionFact[]
+  urlInspections UrlInspection[]
+  alerts         Alert[]
+  annotations    Annotation[]
+  ga4Daily       Ga4DailyFact[]
+  ga4Channels    Ga4ChannelFact[]
+  ga4Pages       Ga4LandingPageFact[]
+  bingDaily      BingDailyFact[]
+  bingIssues     BingIssueFact[]
+  crawlerLogs    CrawlerLogSummary[]
+  crawlerUrls    CrawlerUrlStat[]
+  cruxFacts      CruxMetricFact[]
+  alertRules     AlertRule[]
+  reports        ClientReport[]
+  trackedGroups  TrackedGroup[]
+
+  @@index([clientId])
+}
+
+model SourceConnection {
+  id                   String    @id @default(cuid())
+  orgId                String
+  provider             String // GOOGLE | GSC | GA4 | GBP | BING | CRUX | CLOUDFLARE | SERP
+  accountEmail         String
+  scopes               String
+  status               String    @default("CONNECTED") // CONNECTED | NEEDS_RECONNECT | ERROR
+  lastSuccessAt        DateTime?
+  errorMessage         String?
+  tokenEncryptedRef    String
+  encryptedCredentials String? // AES-256-GCM encrypted JSON payload (refresh_token / apiKey)
+  metadataJson         String    @default("{}")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  organisation Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, provider])
+}
+
+model CruxMetricFact {
+  id             String   @id @default(cuid())
+  siteId         String
+  date           String // YYYY-MM-DD
+  formFactor     String // PHONE | DESKTOP
+  lcpMs          Int
+  inpMs          Int
+  cls            Float
+  originFallback Boolean  @default(true)
+  collectedAt    DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, formFactor])
+  @@index([siteId, date])
+}
+
+model KeywordBucket {
+  id             String   @id @default(cuid())
+  clientId       String
+  name           String
+  priority       Int      @default(10)
+  rulesJson      String   @default("[]")
+  exclusionsJson String   @default("[]")
+  createdAt      DateTime @default(now())
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, priority])
+}
+
+model GscDailyTotal {
+  id            String  @id @default(cuid())
+  siteId        String
+  date          String // YYYY-MM-DD in site timezone
+  searchType    String  @default("WEB") // WEB | IMAGE | VIDEO | NEWS | DISCOVER
+  clicks        Int
+  impressions   Int
+  positionSum   Float // Sum(position * impressions) for exact weighted averages
+  isProvisional Boolean @default(false)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, searchType])
+  @@index([siteId, date])
+}
+
+model GscQueryFact {
+  id            String  @id @default(cuid())
+  siteId        String
+  date          String // YYYY-MM-DD
+  query         String
+  searchType    String  @default("WEB")
+  clicks        Int
+  impressions   Int
+  positionSum   Float
+  isBranded     Boolean @default(false)
+  bucketName    String?
+  isProvisional Boolean @default(false)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, query, searchType])
+  @@index([siteId, date])
+  @@index([siteId, isBranded])
+}
+
+model GscPageFact {
+  id            String  @id @default(cuid())
+  siteId        String
+  date          String // YYYY-MM-DD
+  pageUrl       String
+  pageType      String  @default("Other")
+  clicks        Int
+  impressions   Int
+  positionSum   Float
+  isProvisional Boolean @default(false)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, pageUrl])
+  @@index([siteId, date])
+  @@index([siteId, pageUrl])
+}
+
+model UrlInspection {
+  id                String   @id @default(cuid())
+  siteId            String
+  url               String
+  verdict           String // PASS | NEUTRAL | FAIL
+  coverageState     String
+  declaredCanonical String?
+  googleCanonical   String?
+  robotsTxtState    String   @default("ALLOWED")
+  lastCheckedAt     DateTime @default(now())
+  historyJson       String   @default("[]")
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, url])
+  @@index([siteId, verdict])
+}
+
+model Alert {
+  id               String    @id @default(cuid())
+  siteId           String
+  type             String // CLICKS_DROP | IMPRESSIONS_DROP | INDEXING_DROP | CONTENT_DECAY | GROWTH | SYNC_FAILURE
+  category         String    @default("NEEDS_ATTENTION") // NEEDS_ATTENTION | WATCH | GOOD_NEWS
+  severity         String    @default("HIGH") // CRITICAL | HIGH | MEDIUM | LOW
+  status           String    @default("OPEN") // OPEN | RESOLVED | DISMISSED
+  title            String
+  summary          String
+  metricKey        String
+  baselineValue    Float
+  currentValue     Float
+  evidenceJson     String    @default("{}")
+  assignedToUserId String?
+  detectedAt       DateTime  @default(now())
+  resolvedAt       DateTime?
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, status])
+  @@index([status, severity])
+}
+
+model Annotation {
+  id           String   @id @default(cuid())
+  siteId       String
+  date         String // YYYY-MM-DD
+  title        String
+  description  String?
+  category     String   @default("SITE_CHANGE") // GOOGLE_UPDATE | SITE_CHANGE | CAMPAIGN | SEO_TEST | NOTE
+  authorUserId String?
+  createdAt    DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+}
+
+model GbpLocation {
+  id                String    @id @default(cuid())
+  clientId          String
+  locationName      String
+  storeCode         String?
+  region            String?
+  verified          Boolean   @default(true)
+  permissionStatus  String    @default("VERIFIED_MANAGER")
+  coverageStartDate String // Earliest captured snapshot date
+  currentRating     Float
+  totalReviews      Int
+  unansweredCount   Int       @default(0)
+  profileViews28d   Int       @default(0)
+  websiteClicks28d  Int       @default(0)
+  calls28d          Int       @default(0)
+  directions28d     Int       @default(0)
+  lastSyncAt        DateTime?
+
+  client      Client              @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reviews     GbpReviewSnapshot[]
+  trendPoints GbpTrendPoint[]
+
+  @@index([clientId])
+}
+
+model GbpTrendPoint {
+  id                  String @id @default(cuid())
+  locationId          String
+  month               String // YYYY-MM (strictly >= coverageStartDate)
+  profileViews        Int
+  websiteClicks       Int
+  calls               Int
+  directions          Int
+  newReviews          Int
+  avgRating           Float
+  positiveCount       Int
+  neutralCount        Int
+  negativeCount       Int
+  mixedCount          Int
+  responseCoveragePct Float
+  medianResponseHours Float
+
+  location GbpLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@unique([locationId, month])
+  @@index([locationId, month])
+}
+
+model GbpReviewSnapshot {
+  id               String    @id @default(cuid())
+  locationId       String
+  externalReviewId String
+  reviewerLabel    String    @default("Verified Reviewer")
+  rating           Int
+  comment          String?
+  reviewCreateTime DateTime
+  reviewUpdateTime DateTime
+  replyText        String?
+  replyUpdateTime  DateTime?
+  contentHash      String
+  snapshotAt       DateTime  @default(now())
+
+  location   GbpLocation     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  analysis   ReviewAnalysis?
+  replyDraft GbpReplyDraft?
+
+  @@unique([locationId, externalReviewId])
+  @@index([locationId, reviewCreateTime])
+}
+
+model GbpReplyDraft {
+  id               String    @id @default(cuid())
+  reviewSnapshotId String    @unique
+  clientId         String
+  draftText        String
+  status           String    @default("DRAFT") // DRAFT | PUBLISHED | REJECTED
+  authoredByUserId String
+  approvedByUserId String?
+  approvedAt       DateTime?
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  reviewSnapshot GbpReviewSnapshot @relation(fields: [reviewSnapshotId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, status])
+}
+
+model ReviewAnalysis {
+  id                          String   @id @default(cuid())
+  reviewSnapshotId            String   @unique
+  modelVersion                String
+  sentiment                   String // POSITIVE | NEUTRAL | NEGATIVE | MIXED | UNCLEAR
+  confidence                  Float
+  topicsJson                  String   @default("[]")
+  evidenceSnippet             String?
+  isRetrospective             Boolean  @default(false)
+  ratingSentimentDisagreement Boolean  @default(false)
+  processedAt                 DateTime @default(now())
+
+  reviewSnapshot GbpReviewSnapshot @relation(fields: [reviewSnapshotId], references: [id], onDelete: Cascade)
+}
+
+model SocialProfile {
+  id                String   @id @default(cuid())
+  clientId          String
+  platform          String // LinkedIn | Instagram | YouTube | X | Facebook
+  handle            String
+  url               String
+  verificationState String   @default("CANDIDATE") // CANDIDATE | CONFIRMED_OFFICIAL | REJECTED | NEEDS_REVIEW | INACTIVE
+  discoverySource   String
+  confidence        Float
+  firstSeenAt       DateTime @default(now())
+  lastSeenAt        DateTime @default(now())
+
+  client       Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  observations SerpObservation[]
+
+  @@index([clientId, verificationState])
+}
+
+model SerpObservation {
+  id               String   @id @default(cuid())
+  clientId         String
+  profileId        String?
+  query            String
+  observedAt       DateTime @default(now())
+  market           String   @default("IN")
+  device           String   @default("desktop")
+  serpFeature      String   @default("ORGANIC") // ORGANIC | KNOWLEDGE_PANEL | VIDEO_CAROUSEL | PERSPECTIVES
+  observedPosition Int
+  provider         String   @default("DataForSEO (Demo)")
+  resultTitle      String
+  resultUrl        String
+
+  client  Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  profile SocialProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+
+  @@index([clientId, query])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  orgId         String
+  userId        String?
+  clientId      String?
+  channel       String // UI | MCP | SYNC | AI_HELPER
+  toolName      String?
+  action        String
+  dateRange     String?
+  target        String?
+  approvalState String?
+  metadataJson  String   @default("{}")
+  createdAt     DateTime @default(now())
+
+  organisation Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+  @@index([userId, createdAt])
+  @@index([channel, createdAt])
+}
+
+model GscDimensionFact {
+  id             String  @id @default(cuid())
+  siteId         String
+  date           String // YYYY-MM-DD
+  dimensionType  String // DEVICE | COUNTRY | SEARCH_TYPE
+  dimensionValue String // MOBILE | DESKTOP | TABLET | IN | US | GB | WEB | IMAGE | VIDEO | DISCOVER
+  clicks         Int
+  impressions    Int
+  positionSum    Float
+  isProvisional  Boolean @default(false)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, dimensionType, dimensionValue])
+  @@index([siteId, dimensionType, date])
+}
+
+model Ga4DailyFact {
+  id             String @id @default(cuid())
+  siteId         String
+  date           String // YYYY-MM-DD
+  sessions       Int
+  users          Int
+  views          Int
+  engagementRate Float // 0..1
+  avgSessionSec  Int
+  keyEvents      Int
+  revenue        Float  @default(0)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date])
+  @@index([siteId, date])
+}
+
+model Ga4ChannelFact {
+  id           String  @id @default(cuid())
+  siteId       String
+  date         String // YYYY-MM-DD
+  channel      String // Organic Search | Direct | Paid Search | Organic Social | Referral | Email | AI Referral
+  sourceMedium String // google / organic | chatgpt.com / referral | perplexity.ai / referral
+  isAiReferral Boolean @default(false)
+  sessions     Int
+  keyEvents    Int
+  revenue      Float   @default(0)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+  @@index([siteId, isAiReferral])
+}
+
+model Ga4LandingPageFact {
+  id        String  @id @default(cuid())
+  siteId    String
+  date      String // YYYY-MM-DD
+  pagePath  String
+  pageTitle String
+  is404     Boolean @default(false)
+  sessions  Int
+  keyEvents Int
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+  @@index([siteId, is404])
+}
+
+model BingDailyFact {
+  id           String @id @default(cuid())
+  siteId       String
+  date         String // YYYY-MM-DD
+  clicks       Int
+  impressions  Int
+  positionSum  Float
+  inIndex      Int
+  pagesCrawled Int
+  crawlErrors  Int
+  inboundLinks Int
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date])
+  @@index([siteId, date])
+}
+
+model BingIssueFact {
+  id           String @id @default(cuid())
+  siteId       String
+  url          String
+  issueType    String // Client Error (404) | Moved (301) | Blocked by robots.txt | Server Error (5xx)
+  statusCode   Int
+  inboundLinks Int
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId])
+}
+
+model CrawlerLogSummary {
+  id          String  @id @default(cuid())
+  siteId      String
+  date        String // YYYY-MM-DD
+  botFamily   String // Googlebot | GPTBot | ChatGPT-User | Bingbot | ClaudeBot | PerplexityBot | Applebot | AhrefsBot
+  botCategory String // SEARCH | AI_ASSISTANT | AI_TRAINING | SEO_TOOL | OTHER
+  verified    Boolean @default(true)
+  requests    Int
+  urlsCrawled Int
+  status2xx   Int
+  status3xx   Int
+  status4xx   Int
+  status5xx   Int
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+  @@index([siteId, botCategory])
+}
+
+model CrawlerUrlStat {
+  id                String   @id @default(cuid())
+  siteId            String
+  url               String
+  requests          Int
+  changePct         Float
+  statusCode        Int
+  googleIndexStatus String
+  aiViews           Int      @default(0)
+  botBreakdownJson  String   @default("{}")
+  lastCrawledAt     DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, requests])
+}
+
+model AlertRule {
+  id              String   @id @default(cuid())
+  siteId          String
+  name            String
+  metricKey       String // clicks | impressions | ctr | weightedPosition | indexed_urls
+  direction       String   @default("DROP") // DROP | SPIKE
+  thresholdPct    Float    @default(15)
+  windowDays      Int      @default(28)
+  deliveryChannel String   @default("IN_APP") // IN_APP | EMAIL | SLACK | EMAIL_AND_SLACK
+  enabled         Boolean  @default(true)
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, enabled])
+}
+
+model ClientReport {
+  id              String   @id @default(cuid())
+  clientId        String
+  siteId          String
+  title           String
+  dateRangeDays   Int      @default(28)
+  modulesJson     String   @default("[]")
+  narrative       String   @default("")
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  client     Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  site       Site        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  shareLinks ShareLink[]
+
+  @@index([clientId, createdAt])
+}
+
+model ShareLink {
+  id              String    @id @default(cuid())
+  reportId        String
+  clientId        String
+  token           String    @unique
+  label           String
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  accessCount     Int       @default(0)
+  lastAccessedAt  DateTime?
+  createdByUserId String?
+  createdAt       DateTime  @default(now())
+
+  report ClientReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  client Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([clientId])
+}
+
+model TrackedGroup {
+  id              String   @id @default(cuid())
+  siteId          String
+  name            String
+  groupType       String   // KEYWORD_GROUP | PAGE_GROUP
+  description     String?
+  itemsJson       String   @default("[]") // JSON array of keywords or URLs/paths
+  matchMode       String   @default("CONTAINS") // EXACT | CONTAINS
+  tagsJson        String   @default("[]") // e.g. ["Agency Effort", "Campaign"]
+  launchDate      String?  // YYYY-MM-DD optional launch/publish date for ROI impact
+  alertDropPct    Float    @default(15)
+  primaryMetric   String   @default("clicks") // clicks | impressions | position | ctr
+  targetCountry   String   @default("ALL") // ALL | IN | US | GB | AE | AU | CA | DE
+  targetDevice    String   @default("ALL") // ALL | MOBILE | DESKTOP | TABLET
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, groupType])
+}

@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+.vercel/
+.env
+.env.*
+!.env.example
+prisma/dev.db
+prisma/dev.db-journal
+*.tsbuildinfo
+*.log
+*.pem
+*.key
+next-env.d.ts

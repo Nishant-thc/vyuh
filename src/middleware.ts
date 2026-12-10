@@ -1,0 +1,39 @@
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+
+const PUBLIC_PATHS = ["/signup", "/login", "/share"];
+
+export function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+
+  // Allow Next internals, static files, and API routes (API routes enforce their own auth/RBAC)
+  if (
+    pathname.startsWith("/_next") ||
+    pathname.startsWith("/api") ||
+    pathname === "/favicon.ico" ||
+    pathname.includes(".")
+  ) {
+    return NextResponse.next();
+  }
+
+  const hasSession = Boolean(request.cookies.get("o_plus_session")?.value);
+  const isPublic = PUBLIC_PATHS.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+
+  if (!hasSession && !isPublic) {
+    const url = new URL("/signup", request.url);
+    return NextResponse.redirect(url);
+  }
+
+  if (hasSession && (pathname === "/signup" || pathname === "/login")) {
+    const url = new URL("/", request.url);
+    return NextResponse.redirect(url);
+  }
+
+  return NextResponse.next();
+}
+
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+};
