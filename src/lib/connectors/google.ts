@@ -21,10 +21,10 @@ export function getGoogleRedirectUri(): string {
   return process.env.GOOGLE_REDIRECT_URI || `${base}/api/auth/google/callback`;
 }
 
-export function buildGoogleAuthUrl(state: string): string {
+export function buildGoogleAuthUrl(state: string, redirectUri?: string): string {
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID ?? "",
-    redirect_uri: getGoogleRedirectUri(),
+    redirect_uri: redirectUri ?? getGoogleRedirectUri(),
     response_type: "code",
     scope: GOOGLE_OAUTH_SCOPES.join(" "),
     access_type: "offline",
@@ -35,7 +35,10 @@ export function buildGoogleAuthUrl(state: string): string {
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 
-export async function exchangeGoogleCode(code: string): Promise<{
+export async function exchangeGoogleCode(
+  code: string,
+  redirectUri?: string
+): Promise<{
   accessToken: string;
   refreshToken: string | null;
   expiresIn: number;
@@ -49,7 +52,7 @@ export async function exchangeGoogleCode(code: string): Promise<{
       code,
       client_id: process.env.GOOGLE_CLIENT_ID ?? "",
       client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-      redirect_uri: getGoogleRedirectUri(),
+      redirect_uri: redirectUri ?? getGoogleRedirectUri(),
       grant_type: "authorization_code",
     }),
   });

@@ -3,8 +3,9 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { buildBingAuthUrl, isBingOAuthConfigured } from "@/lib/connectors/bing";
 
-export async function GET() {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
+export async function GET(request: Request) {
+  const baseUrl = new URL(request.url).origin;
+  const redirectUri = `${baseUrl}/api/auth/bing/callback`;
   if (!isBingOAuthConfigured()) {
     return NextResponse.redirect(
       `${baseUrl}/connect?error=${encodeURIComponent(
@@ -22,5 +23,5 @@ export async function GET() {
     path: "/",
   });
 
-  return NextResponse.redirect(buildBingAuthUrl(state));
+  return NextResponse.redirect(buildBingAuthUrl(state, redirectUri));
 }

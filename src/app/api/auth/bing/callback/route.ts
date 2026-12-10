@@ -10,8 +10,10 @@ import {
 } from "@/lib/connectors/bing";
 
 export async function GET(request: Request) {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
-  const { searchParams } = new URL(request.url);
+  const reqUrl = new URL(request.url);
+  const baseUrl = reqUrl.origin;
+  const redirectUri = `${baseUrl}/api/auth/bing/callback`;
+  const { searchParams } = reqUrl;
   const code = searchParams.get("code");
   const state = searchParams.get("state");
   const error = searchParams.get("error");
@@ -36,7 +38,7 @@ export async function GET(request: Request) {
     const user = await getCurrentUser();
     assertPermission(user, "manage_sources");
 
-    const tokens = await exchangeBingOAuthCode(code);
+    const tokens = await exchangeBingOAuthCode(code, redirectUri);
     const sitesData = await listBingSitesWithBearer(tokens.accessToken);
 
     await prisma.sourceConnection.create({

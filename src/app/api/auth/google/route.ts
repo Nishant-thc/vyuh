@@ -12,8 +12,10 @@ import {
  * - default        -> Connect additional Google account to current workspace
  */
 export async function GET(request: Request) {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
-  const { searchParams } = new URL(request.url);
+  const reqUrl = new URL(request.url);
+  const baseUrl = reqUrl.origin;
+  const redirectUri = `${baseUrl}/api/auth/google/callback`;
+  const { searchParams } = reqUrl;
   const mode = searchParams.get("mode") === "signup" ? "signup" : "connect";
 
   if (!isGoogleOAuthConfigured()) {
@@ -35,5 +37,5 @@ export async function GET(request: Request) {
     path: "/",
   });
 
-  return NextResponse.redirect(buildGoogleAuthUrl(state));
+  return NextResponse.redirect(buildGoogleAuthUrl(state, redirectUri));
 }
