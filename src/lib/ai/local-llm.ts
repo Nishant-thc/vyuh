@@ -13,9 +13,9 @@ import { getSeasonalFestiveIntelligence } from "@/lib/semantic/seasonal-festive"
 import { listSiteTrackedGroups } from "@/lib/semantic/tracked-groups";
 import { fetchInternetRcaEvidence, type InternetRcaResult } from "@/lib/ai/web-rca";
 import {
-  detectAndAlertSiloIntentShifts,
-  type DetectedIntentShift,
-} from "@/lib/semantic/intent-shift-detector";
+  runSiteAnomalyDiagnosis,
+  type SiteAnomalyDiagnosis,
+} from "@/lib/semantic/anomaly-engine";
 import {
   populateUploadedTemplate,
   type PopulatedTemplateTable,
@@ -52,6 +52,7 @@ export interface LocalAiAnswer {
   executionPlan: ExecutionStep[];
   webRca: InternetRcaResult | null;
   populatedTable: PopulatedTemplateTable | null;
+  diagnosis: SiteAnomalyDiagnosis;
 }
 
 /**
@@ -143,18 +144,10 @@ export async function buildSiteEvidenceBundle(
     getTechnicalSeoSummary(user, siteId),
     getSeasonalFestiveIntelligence(user, siteId),
     listSiteTrackedGroups(user, siteId, effectiveDays),
-    planFlags.wantsQueriesPages || options?.templateFile
-      ? getKeywordIntelligence(user, siteId, { days: effectiveDays, limit: 60 }).catch(() => null)
-      : Promise.resolve(null),
-    planFlags.wantsQueriesPages || options?.templateFile
-      ? getPageIntelligence(user, siteId, { days: effectiveDays, limit: 60 }).catch(() => null)
-      : Promise.resolve(null),
-    planFlags.wantsGa4 || options?.templateFile
-      ? getGa4Analytics(user, siteId, { days: effectiveDays }).catch(() => null)
-      : Promise.resolve(null),
-    planFlags.wantsBing || options?.templateFile
-      ? getBingAnalytics(user, siteId, { days: effectiveDays }).catch(() => null)
-      : Promise.resolve(null),
+    getKeywordIntelligence(user, siteId, { days: effectiveDays, limit: 80 }).catch(() => null),
+    getPageIntelligence(user, siteId, { days: effectiveDays, limit: 80 }).catch(() => null),
+    getGa4Analytics(user, siteId, { days: effectiveDays }).catch(() => null),
+    getBingAnalytics(user, siteId, { days: effectiveDays }).catch(() => null),
     planFlags.wantsAiCrawlers
       ? getSiteAiVisibilityReport(user, siteId, { days: effectiveDays }).catch(() => null)
       : Promise.resolve(null),
@@ -202,41 +195,47 @@ export async function buildSiteEvidenceBundle(
     });
   }
 
-  // Live Internet RCA (Google Search Status Dashboard + Google News + Web Search)
-  // + Proactive Silo SERP Intent-Shift Detection (Clicks ↓ + Impressions ↑ + Pos dip/regain -> Auto-Alert)
-  let webRca: InternetRcaResult | null = null;
-  let intentShifts: DetectedIntentShift[] = [];
-  if (planFlags.wantsRca && options?.question) {
-    const [rcaRes, shiftsRes] = await Promise.all([
-      fetchInternetRcaEvidence({
-        question: options.question,
-        hostname: overview.site.hostname,
-        clientName: overview.site.clientName,
-        days: effectiveDays,
-        siloHint: trackedSilos.groups[0]?.name,
-      }),
-      detectAndAlertSiloIntentShifts(user, siteId).catch(() => [] as DetectedIntentShift[]),
-    ]);
-    webRca = rcaRes;
-    intentShifts = shiftsRes;
+  // Run Unified 6-Pattern SERP & SEO Anomaly Diagnosis + Live Internet RCA in parallel
+  const [diagnosis, webRca] = await Promise.all([
+    runSiteAnomalyDiagnosis({
+      user,
+      siteId,
+      days: effectiveDays,
+      overview,
+      queries: keywords?.rows ?? [],
+      pages: pages?.topPages ?? [],
+      technical,
+      ga4,
+      bing,
+      persistAlerts: Boolean(options?.question),
+    }),
+    planFlags.wantsRca && options?.question
+      ? fetchInternetRcaEvidence({
+          question: options.question,
+          hostname: overview.site.hostname,
+          clientName: overview.site.clientName,
+          days: effectiveDays,
+          siloHint: trackedSilos.groups[0]?.name,
+        })
+      : Promise.resolve(null),
+  ]);
 
+  executionPlan.push({
+    step: "6-Pattern SERP & SEO Anomaly Engine",
+    source: "Cross-Source RCA (GSC × GA4 × Bing × Indexing)",
+    status: "ok",
+    detail: `Primary diagnosis: ${diagnosis.anomalies[0]?.title ?? "Healthy"} (${diagnosis.anomalies.length} pattern(s) evaluated${
+      diagnosis.alertsAutoCreated > 0 ? ` · ${diagnosis.alertsAutoCreated} alert(s) auto-created` : ""
+    })`,
+  });
+
+  if (webRca) {
     executionPlan.push({
       step: "Live Internet RCA (Google Search Status + Google News + Web)",
       source: "status.search.google.com + news.google.com",
       status: "ok",
       detail: `${webRca.googleIncidents.length} Google Search incident(s) · ${webRca.googleNewsEvents.length} Google News headline(s) · ${webRca.webSnippets.length} web RCA snippet(s)`,
     });
-
-    if (intentShifts.length > 0) {
-      executionPlan.push({
-        step: "Proactive Silo SERP Intent-Shift Detector",
-        source: "GSC Silo Anomaly + Google News + Project Alerts",
-        status: "ok",
-        detail: `${intentShifts.length} intent-shift event(s) detected (${intentShifts
-          .map((s) => `${s.siloName}: ${s.status}`)
-          .join(", ")}) — alerts & notes synced`,
-      });
-    }
   }
 
   // Optional Uploaded Template Auto-Fill
@@ -284,12 +283,12 @@ export async function buildSiteEvidenceBundle(
       })),
       bingSummary: bing
         ? {
-            clicks: bing.current.clicks,
-            impressions: bing.current.impressions,
-            ctrPct: Number((bing.current.ctr * 100).toFixed(2)),
-            position: Number(bing.current.weightedPosition.toFixed(1)),
-            inIndex: bing.current.inIndex,
-          }
+          clicks: bing.current.clicks,
+          impressions: bing.current.impressions,
+          ctrPct: Number((bing.current.ctr * 100).toFixed(2)),
+          position: Number(bing.current.weightedPosition.toFixed(1)),
+          inIndex: bing.current.inIndex,
+        }
         : undefined,
       decayPages: decay.candidates.map((d) => ({
         pageUrl: d.pageUrl,
@@ -333,12 +332,6 @@ export async function buildSiteEvidenceBundle(
       dateRange: "Latest inspection snapshot",
       metric: "Indexing & Canonicals",
       value: `${technical.summary.indexed}/${technical.summary.totalChecked} indexed · ${technical.summary.canonicalMismatches} canonical mismatch(es)`,
-    },
-    {
-      source: "O+ Alerts & Insights Engine",
-      dateRange: overview.provenance.dateRange,
-      metric: "Open Alerts & Opportunities",
-      value: `${overview.openAlerts.length} open alert(s) · ${decay.candidates.length} decaying page(s) · ${striking.candidates.length} striking distance query(ies)`,
     },
   ];
 
@@ -400,24 +393,24 @@ export async function buildSiteEvidenceBundle(
     })),
     ga4Summary: ga4
       ? {
-          sessions: ga4.current.sessions,
-          sessionsDeltaPct: Number(ga4.deltas.sessionsPct.toFixed(1)),
-          activeUsers: ga4.current.users,
-          keyEvents: ga4.current.keyEvents,
-          engagementRatePct: Number((ga4.current.engagementRate * 100).toFixed(1)),
-          topChannels: ga4.channels.slice(0, 6),
-          notFoundCount: ga4.notFoundPages.length,
-          aiReferralSessions: ga4.aiReferralSessions,
-        }
+        sessions: ga4.current.sessions,
+        sessionsDeltaPct: Number(ga4.deltas.sessionsPct.toFixed(1)),
+        activeUsers: ga4.current.users,
+        keyEvents: ga4.current.keyEvents,
+        engagementRatePct: Number((ga4.current.engagementRate * 100).toFixed(1)),
+        topChannels: ga4.channels.slice(0, 6),
+        notFoundCount: ga4.notFoundPages.length,
+        aiReferralSessions: ga4.aiReferralSessions,
+      }
       : null,
     bingSummary: bing
       ? {
-          clicks: bing.current.clicks,
-          impressions: bing.current.impressions,
-          inIndex: bing.current.inIndex,
-          crawlErrors: bing.current.crawlErrors,
-          inboundLinks: bing.current.inboundLinks,
-        }
+        clicks: bing.current.clicks,
+        impressions: bing.current.impressions,
+        inIndex: bing.current.inIndex,
+        crawlErrors: bing.current.crawlErrors,
+        inboundLinks: bing.current.inboundLinks,
+      }
       : null,
     aiCrawlerSummary: aiVis ? aiVis.funnel : null,
     topDecayingPages: decay.candidates.slice(0, 6),
@@ -440,7 +433,7 @@ export async function buildSiteEvidenceBundle(
       clicksDeltaPct: Number(g.deltas.clicksPct.toFixed(1)),
     })),
     liveInternetRca: webRca,
-    detectedSiloIntentShifts: intentShifts,
+    anomalyDiagnosis: diagnosis,
   };
 
   return {
@@ -458,6 +451,7 @@ export async function buildSiteEvidenceBundle(
     executionPlan,
     webRca,
     populatedTable,
+    diagnosis,
   };
 }
 
@@ -465,72 +459,44 @@ function buildDeterministicFallbackAnswer(
   question: string,
   bundle: Awaited<ReturnType<typeof buildSiteEvidenceBundle>>
 ): string {
-  const { overview, striking, decay, technical, ga4, bing, webRca, populatedTable } = bundle;
-  const topDecay = decay.candidates[0];
-  const topStrike = striking.candidates[0];
+  const { overview, diagnosis, populatedTable } = bundle;
+  const primary = diagnosis.anomalies[0];
 
   const lines = [
-    `### Data-First Evidence Briefing — ${overview.site.clientName} (${overview.site.hostname})`,
-    `**Question:** ${question}`,
-    `**Provenance:** ${overview.provenance.source} · Window: \`${overview.provenance.dateRange}\` (latest 3 provisional days excluded)`,
+    `### Root Cause Diagnosis — ${overview.site.clientName} (${overview.site.hostname})`,
+    `**Primary Finding:** ${primary.title} (${primary.confidence} confidence)`,
     ``,
-    `#### 1. Google Search Console`,
-    `- **Clicks:** ${formatNumber(overview.current.clicks)} (${formatDeltaPercent(overview.deltas.clicksPct)} vs ${overview.provenance.comparisonRange})`,
-    `- **Impressions:** ${formatNumber(overview.current.impressions)} · **CTR:** ${formatPercent(overview.current.ctr, 2)} · **Average Position:** ${formatPosition(overview.current.weightedPosition)}`,
+    `**What Changed:** ${primary.whatChanged}`,
+    ``,
+    `**Why It Happened:** ${primary.whyItHappened}`,
+    ``,
+    `**Cross-Platform Corroboration:** ${diagnosis.corroboration.interpretation}`,
   ];
 
-  if (ga4) {
+  if (diagnosis.topDecliningPages.length > 0) {
     lines.push(
       ``,
-      `#### 2. Google Analytics 4`,
-      `- **Sessions:** ${formatNumber(ga4.current.sessions)} (${formatDeltaPercent(ga4.deltas.sessionsPct)}) · **Active Users:** ${formatNumber(ga4.current.users)} · **Key Events:** ${formatNumber(ga4.current.keyEvents)}`,
-      `- **Top Channel:** ${ga4.channels[0]?.name ?? "N/A"} (${formatNumber(ga4.channels[0]?.sessions ?? 0)} sessions) · **404 Landing Pages:** ${ga4.notFoundPages.length}`
+      `#### Primary URL Drivers`,
+      ...diagnosis.topDecliningPages.slice(0, 4).map(
+        (p) =>
+          `- \`${p.pageUrl}\`: **${p.previousClicks} → ${p.clicks} clicks** (${p.deltaPct}%, ${p.shareOfDropPct}% of total drop, pos ${p.position})`
+      )
     );
   }
 
-  if (bing) {
+  if (primary.recommendedActions.length > 0) {
     lines.push(
       ``,
-      `#### 3. Bing Webmaster Tools`,
-      `- **Bing Clicks:** ${formatNumber(bing.current.clicks)} · **Impressions:** ${formatNumber(bing.current.impressions)} · **Pages in Index:** ${formatNumber(bing.current.inIndex)} · **Crawl Errors:** ${bing.current.crawlErrors}`
-    );
-  }
-
-  lines.push(
-    ``,
-    `#### 4. Root Cause Analysis & Technical Blockers`,
-    `- **Open Alerts:** ${overview.openAlerts.length} open (${overview.openAlerts.map((a) => `[${a.severity}] ${a.title}`).join("; ") || "None"})`,
-    `- **Indexing:** ${technical.summary.indexed}/${technical.summary.totalChecked} inspected URLs indexed; ${technical.summary.canonicalMismatches} canonical mismatch(es).`,
-    topDecay
-      ? `- **Top Decaying Page:** \`${topDecay.pageUrl}\` lost **${formatNumber(topDecay.lostClicks)} clicks** (-${topDecay.decayPercent.toFixed(1)}%).`
-      : `- **Content Decay:** No material page decay detected in this period.`
-  );
-
-  if (webRca && webRca.googleIncidents.length > 0) {
-    lines.push(
-      ``,
-      `#### 5. Live Internet RCA (Google Search Status Dashboard)`,
-      ...webRca.googleIncidents
-        .slice(0, 3)
-        .map(
-          (inc) =>
-            `- **${inc.title}** (${inc.begin}${inc.end ? ` → ${inc.end}` : " · Ongoing"}): ${inc.summary || inc.statusImpact}`
-        )
+      `#### Recommended Next Actions`,
+      ...primary.recommendedActions.map((a, i) => `${i + 1}. ${a}`)
     );
   }
 
   if (populatedTable) {
     lines.push(
       ``,
-      `#### Template Auto-Fill Ready`,
-      `- ${populatedTable.notes}`,
-      `- Use the **Download Filled CSV** or **Open in Google Sheets** buttons below to export all **${populatedTable.rows.length} rows**.`
-    );
-  } else if (topStrike) {
-    lines.push(
-      ``,
-      `#### Top Growth Opportunity`,
-      `- **Striking Distance Query:** \`${topStrike.query}\` at position **${formatPosition(topStrike.weightedPosition)}** (${formatNumber(topStrike.impressions)} impressions) — estimated **+${formatNumber(topStrike.estimatedIncrementalClicks)} additional clicks** in Top 3.`
+      `#### Template Populated`,
+      `- ${populatedTable.notes} (${populatedTable.rows.length} rows ready to export via CSV or Google Sheets below.)`
     );
   }
 
@@ -651,16 +617,15 @@ export async function askLocalLlmAnalyst(params: {
           bundle.evidenceSummary,
           null,
           2
-        )}${
-          bundle.populatedTable
+        )}${bundle.populatedTable
             ? `\n\nUPLOADED TEMPLATE POPULATED (${bundle.populatedTable.rows.length} rows):\nColumns: ${bundle.populatedTable.columns.join(
-                " | "
-              )}\nSample Rows:\n${bundle.populatedTable.rows
-                .slice(0, 8)
-                .map((r) => r.join(" | "))
-                .join("\n")}`
+              " | "
+            )}\nSample Rows:\n${bundle.populatedTable.rows
+              .slice(0, 8)
+              .map((r) => r.join(" | "))
+              .join("\n")}`
             : ""
-        }\n\nUSER QUESTION:\n${params.question}`,
+          }\n\nUSER QUESTION:\n${params.question}`,
       },
     ],
   });
@@ -676,6 +641,7 @@ export async function askLocalLlmAnalyst(params: {
       executionPlan: bundle.executionPlan,
       webRca: bundle.webRca,
       populatedTable: bundle.populatedTable,
+      diagnosis: bundle.diagnosis,
     };
   }
 
@@ -689,5 +655,6 @@ export async function askLocalLlmAnalyst(params: {
     executionPlan: bundle.executionPlan,
     webRca: bundle.webRca,
     populatedTable: bundle.populatedTable,
+    diagnosis: bundle.diagnosis,
   };
 }
