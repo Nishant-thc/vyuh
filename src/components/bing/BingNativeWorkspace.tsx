@@ -7,14 +7,12 @@ import {
   ArrowDown,
   ArrowUp,
   Download,
-  ExternalLink,
   FileSpreadsheet,
   Globe,
   KeyRound,
   Link2,
   Loader2,
   Plus,
-  RefreshCw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -127,40 +125,6 @@ export function BingNativeWorkspace(props: BingNativeProps) {
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetMsg, setSheetMsg] = useState<string | null>(null);
   const [sheetNeedsAuth, setSheetNeedsAuth] = useState(false);
-  const [syncingBing, setSyncingBing] = useState(false);
-  const [syncMsg, setSyncMsg] = useState<string | null>(null);
-  const [needsBingImport, setNeedsBingImport] = useState(false);
-
-  async function syncBingNow() {
-    setSyncingBing(true);
-    setSyncMsg(null);
-    setNeedsBingImport(false);
-    try {
-      const res = await fetch("/api/bing/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ siteId: props.siteId }),
-      });
-      const json = (await res.json()) as {
-        synced?: boolean;
-        upsertedDays?: number;
-        needsBingImport?: boolean;
-        reason?: string;
-      };
-      if (json.synced) {
-        setSyncMsg(`Synced ${json.upsertedDays ?? 0} days from Bing Webmaster API — refreshing…`);
-        setLoadedTabs({ queries: false, pages: false, backlinks: false, issues: false });
-        setTimeout(() => window.location.reload(), 900);
-      } else {
-        setNeedsBingImport(Boolean(json.needsBingImport));
-        setSyncMsg(json.reason ?? "Could not sync Bing data.");
-      }
-    } catch {
-      setSyncMsg("Network error while syncing Bing Webmaster API.");
-    } finally {
-      setSyncingBing(false);
-    }
-  }
 
   // Query live Bing Webmaster API whenever user opens Keywords / Pages / Backlinks / Issues
   useEffect(() => {
@@ -447,53 +411,7 @@ export function BingNativeWorkspace(props: BingNativeProps) {
         >
           <Plus className="h-3 w-3" /> Add filter
         </button>
-
-        <div className="ml-auto flex items-center gap-2">
-          <button
-            type="button"
-            disabled={syncingBing}
-            onClick={syncBingNow}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-semibold hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
-          >
-            {syncingBing ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3 w-3" />
-            )}
-            Sync Live Bing Data
-          </button>
-          <a
-            href="https://www.bing.com/webmasters"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-600 hover:border-teal-400 hover:text-teal-700"
-          >
-            Import GSC → Bing <ExternalLink className="h-3 w-3" />
-          </a>
-        </div>
       </div>
-
-      {syncMsg && (
-        <div
-          className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-            needsBingImport
-              ? "bg-amber-50 border-amber-200 text-amber-900"
-              : "bg-teal-50 border-teal-200 text-teal-900"
-          }`}
-        >
-          <span>{syncMsg}</span>
-          {needsBingImport && (
-            <a
-              href="https://www.bing.com/webmasters"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 text-white font-semibold hover:bg-amber-700"
-            >
-              Open Bing Webmaster Tools (Import from GSC) <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
-        </div>
-      )}
 
       {showFilterBuilder && (
         <form

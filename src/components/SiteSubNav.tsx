@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { DateRangePicker } from "@/components/DateRangePicker";
+import { AutoSyncWatcher } from "@/components/AutoSyncWatcher";
 
 export type SiteTabKey =
   | "overview"
@@ -64,6 +65,7 @@ export function SiteSubNav({
           <span>/</span>
           <span className="font-semibold text-slate-900">{clientName}</span>
           <span className="text-slate-400">({hostname})</span>
+          <AutoSyncWatcher siteId={siteId} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <DateRangePicker />
