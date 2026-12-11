@@ -161,8 +161,8 @@ export async function syncLiveBingForSite(params: {
     });
   }
 
-  let upserted = 0;
-  for (const t of trafficJson.d ?? []) {
+  // Batch write all Bing days in 2 DB queries instead of 180 sequential round-trips (fast on Vercel serverless!)
+  const rowsToInsert = (trafficJson.d ?? []).map((t) => {
     const date = parseBingWcfDate(t.Date);
     const crawl = crawlByDate.get(date) ?? {
       inIndex: 0,
@@ -170,32 +170,38 @@ export async function syncLiveBingForSite(params: {
       crawlErrors: 0,
       inboundLinks: 0,
     };
+    return {
+      siteId: params.siteId,
+      date,
+      clicks: t.Clicks ?? 0,
+      impressions: t.Impressions ?? 0,
+      positionSum: (t.Impressions ?? 0) * 10,
+      inIndex: crawl.inIndex,
+      pagesCrawled: crawl.pagesCrawled,
+      crawlErrors: crawl.crawlErrors,
+      inboundLinks: crawl.inboundLinks,
+    };
+  });
 
-    await prisma.bingDailyFact.upsert({
-      where: { siteId_date: { siteId: params.siteId, date } },
-      update: {
-        clicks: t.Clicks ?? 0,
-        impressions: t.Impressions ?? 0,
-        positionSum: (t.Impressions ?? 0) * 10,
-        inIndex: crawl.inIndex,
-        pagesCrawled: crawl.pagesCrawled,
-        crawlErrors: crawl.crawlErrors,
-        inboundLinks: crawl.inboundLinks,
-      },
-      create: {
-        siteId: params.siteId,
-        date,
-        clicks: t.Clicks ?? 0,
-        impressions: t.Impressions ?? 0,
-        positionSum: (t.Impressions ?? 0) * 10,
-        inIndex: crawl.inIndex,
-        pagesCrawled: crawl.pagesCrawled,
-        crawlErrors: crawl.crawlErrors,
-        inboundLinks: crawl.inboundLinks,
-      },
-    });
-    upserted += 1;
+  // Deduplicate by date (keep latest)
+  const dedupMap = new Map<string, (typeof rowsToInsert)[number]>();
+  for (const r of rowsToInsert) {
+    dedupMap.set(r.date, r);
+  }
+  const uniqueRows = Array.from(dedupMap.values());
+
+  if (uniqueRows.length > 0) {
+    const dates = uniqueRows.map((r) => r.date);
+    await prisma.$transaction([
+      prisma.bingDailyFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: dates } },
+      }),
+      prisma.bingDailyFact.createMany({
+        data: uniqueRows,
+        skipDuplicates: true,
+      }),
+    ]);
   }
 
-  return { upsertedDays: upserted };
+  return { upsertedDays: uniqueRows.length };
 }

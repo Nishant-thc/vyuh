@@ -58,7 +58,16 @@ export async function POST(request: Request) {
       });
     }
 
-    const bingSiteUrl = site.bingProperty || `https://${site.hostname}/`;
+    const cleanHost = site.hostname.replace(/^www\./, "").toLowerCase();
+    let bingSiteUrl = `https://${site.hostname}/`;
+    if (site.bingProperty) {
+      try {
+        const storedHost = new URL(site.bingProperty).hostname.replace(/^www\./, "").toLowerCase();
+        if (storedHost === cleanHost) bingSiteUrl = site.bingProperty;
+      } catch {
+        // fallback to https://hostname/
+      }
+    }
     const base = "https://ssl.bing.com/webmaster/api.svc/json";
     const qs = `siteUrl=${encodeURIComponent(bingSiteUrl)}&apikey=${encodeURIComponent(apiKey.trim())}`;
 
