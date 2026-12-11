@@ -2,8 +2,10 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getSiteHeader } from "@/lib/semantic/queries";
 import { getSiteAll12Insights } from "@/lib/semantic/insights";
+import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
 import { SiteSubNav } from "@/components/SiteSubNav";
 import { Insights12Grid } from "@/components/Insights12Grid";
+import { MultiHorizonAnomalyRadar } from "@/components/insights/MultiHorizonAnomalyRadar";
 
 export default async function SiteInsightsPage({
   params,
@@ -15,10 +17,12 @@ export default async function SiteInsightsPage({
 
   let header;
   let insights;
+  let radar;
   try {
-    [header, insights] = await Promise.all([
+    [header, insights, radar] = await Promise.all([
       getSiteHeader(user, siteId),
       getSiteAll12Insights(user, siteId),
+      getMultiHorizonAnomalyRadar(user, siteId),
     ]);
   } catch {
     notFound();
@@ -37,13 +41,16 @@ export default async function SiteInsightsPage({
 
       <div>
         <h1 className="text-xl font-semibold text-slate-900">
-          SEO Insights — {header.clientName}
+          SEO Insights &amp; Anomaly Radar — {header.clientName}
         </h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Click any insight card below to inspect actionable queries, pages, and
-          technical evidence from the canonical O+ query layer.
+          Automatically scans 7-day, 28-day, and 90-day windows across GSC, GA4, Bing, and
+          live Google Search signals to surface early warnings, positive momentum, and
+          low-hanging opportunities.
         </p>
       </div>
+
+      <MultiHorizonAnomalyRadar data={radar} />
 
       <Insights12Grid data={insights} />
     </div>

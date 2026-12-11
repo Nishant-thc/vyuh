@@ -2,7 +2,9 @@ import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getPortfolioSummary } from "@/lib/semantic/queries";
 import { getSiteAll12Insights } from "@/lib/semantic/insights";
+import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
 import { Insights12Grid } from "@/components/Insights12Grid";
+import { MultiHorizonAnomalyRadar } from "@/components/insights/MultiHorizonAnomalyRadar";
 
 export default async function InsightsPage({
   searchParams,
@@ -24,18 +26,21 @@ export default async function InsightsPage({
     );
   }
 
-  const insights = await getSiteAll12Insights(user, selectedSite.siteId);
+  const [insights, radar] = await Promise.all([
+    getSiteAll12Insights(user, selectedSite.siteId),
+    getMultiHorizonAnomalyRadar(user, selectedSite.siteId),
+  ]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            SEO Insights (12 Reports)
+            SEO Insights &amp; Multi-Timeframe Radar
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Select a project to inspect all 12 diagnostic & opportunity reports from one
-            canonical query layer.
+            Proactively monitors 7d, 28d, and 90d horizons across GSC, GA4 &amp; Bing to
+            catch drops early, explain why they happened, and highlight quick wins.
           </p>
         </div>
 
@@ -55,6 +60,8 @@ export default async function InsightsPage({
           ))}
         </div>
       </div>
+
+      <MultiHorizonAnomalyRadar data={radar} />
 
       <Insights12Grid data={insights} />
     </div>
