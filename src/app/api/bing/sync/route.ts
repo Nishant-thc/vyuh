@@ -56,14 +56,19 @@ export async function POST(request: Request) {
       });
     }
 
-    // Auto-discover verified Bing sites and match this site's hostname
+    // Auto-discover verified Bing sites and match this site's EXACT hostname (avoid matching subdomains!)
     let bingSiteUrl = site.bingProperty;
     try {
       const { sites } = await verifyBingApiKeyAndListSites(apiKey);
       const cleanHost = site.hostname.replace(/^www\./, "").toLowerCase();
-      const matched = sites.find((s) =>
-        s.url.toLowerCase().includes(cleanHost)
-      );
+      const matched = sites.find((s) => {
+        try {
+          const parsedHost = new URL(s.url).hostname.replace(/^www\./, "").toLowerCase();
+          return parsedHost === cleanHost;
+        } catch {
+          return false;
+        }
+      });
       if (matched) {
         bingSiteUrl = matched.url;
         if (site.bingProperty !== matched.url) {
