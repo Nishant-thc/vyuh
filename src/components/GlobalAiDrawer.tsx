@@ -46,6 +46,12 @@ interface WebRcaResult {
     statusImpact: string;
     url: string;
   }>;
+  googleNewsEvents?: Array<{
+    source: string;
+    title: string;
+    snippet: string;
+    url: string;
+  }>;
   webSnippets: Array<{
     source: string;
     title: string;
@@ -545,12 +551,14 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                     </div>
                   )}
 
-                  {/* Live Internet RCA Links */}
+                  {/* Live Internet RCA Links (Google Search Status + Google News External Events + Web) */}
                   {m.webRca &&
-                    (m.webRca.googleIncidents.length > 0 || m.webRca.webSnippets.length > 0) && (
+                    (m.webRca.googleIncidents.length > 0 ||
+                      (m.webRca.googleNewsEvents?.length ?? 0) > 0 ||
+                      m.webRca.webSnippets.length > 0) && (
                       <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1 text-[11px]">
                         <div className="font-semibold text-indigo-900 flex items-center gap-1 text-[10px] uppercase">
-                          <Globe className="h-3 w-3" /> Live Internet RCA Sources
+                          <Globe className="h-3 w-3" /> Live Internet &amp; Google News RCA Sources
                         </div>
                         {m.webRca.googleIncidents.slice(0, 3).map((inc, idx) => (
                           <a
@@ -562,6 +570,20 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                           >
                             <span className="truncate">
                               {inc.begin} · {inc.title}
+                            </span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        ))}
+                        {(m.webRca.googleNewsEvents ?? []).slice(0, 3).map((ev, idx) => (
+                          <a
+                            key={`gn-${idx}`}
+                            href={ev.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-2 text-teal-800 hover:underline"
+                          >
+                            <span className="truncate">
+                              [{ev.source}] {ev.title}
                             </span>
                             <ExternalLink className="h-3 w-3 shrink-0" />
                           </a>

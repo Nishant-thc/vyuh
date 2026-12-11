@@ -13,6 +13,10 @@ import { getSeasonalFestiveIntelligence } from "@/lib/semantic/seasonal-festive"
 import { listSiteTrackedGroups } from "@/lib/semantic/tracked-groups";
 import { fetchInternetRcaEvidence, type InternetRcaResult } from "@/lib/ai/web-rca";
 import {
+  detectAndAlertSiloIntentShifts,
+  type DetectedIntentShift,
+} from "@/lib/semantic/intent-shift-detector";
+import {
   populateUploadedTemplate,
   type PopulatedTemplateTable,
   type UploadedTemplate,
@@ -198,21 +202,41 @@ export async function buildSiteEvidenceBundle(
     });
   }
 
-  // Live Internet RCA (Google Search Status Dashboard + Web Search)
+  // Live Internet RCA (Google Search Status Dashboard + Google News + Web Search)
+  // + Proactive Silo SERP Intent-Shift Detection (Clicks ↓ + Impressions ↑ + Pos dip/regain -> Auto-Alert)
   let webRca: InternetRcaResult | null = null;
+  let intentShifts: DetectedIntentShift[] = [];
   if (planFlags.wantsRca && options?.question) {
-    webRca = await fetchInternetRcaEvidence({
-      question: options.question,
-      hostname: overview.site.hostname,
-      clientName: overview.site.clientName,
-      days: effectiveDays,
-    });
+    const [rcaRes, shiftsRes] = await Promise.all([
+      fetchInternetRcaEvidence({
+        question: options.question,
+        hostname: overview.site.hostname,
+        clientName: overview.site.clientName,
+        days: effectiveDays,
+        siloHint: trackedSilos.groups[0]?.name,
+      }),
+      detectAndAlertSiloIntentShifts(user, siteId).catch(() => [] as DetectedIntentShift[]),
+    ]);
+    webRca = rcaRes;
+    intentShifts = shiftsRes;
+
     executionPlan.push({
-      step: "Live Internet RCA (Google Search Status + Web)",
-      source: "status.search.google.com + Web Search",
+      step: "Live Internet RCA (Google Search Status + Google News + Web)",
+      source: "status.search.google.com + news.google.com",
       status: "ok",
-      detail: `${webRca.googleIncidents.length} recent Google Search incident(s)/updates · ${webRca.webSnippets.length} web RCA snippet(s)`,
+      detail: `${webRca.googleIncidents.length} Google Search incident(s) · ${webRca.googleNewsEvents.length} Google News headline(s) · ${webRca.webSnippets.length} web RCA snippet(s)`,
     });
+
+    if (intentShifts.length > 0) {
+      executionPlan.push({
+        step: "Proactive Silo SERP Intent-Shift Detector",
+        source: "GSC Silo Anomaly + Google News + Project Alerts",
+        status: "ok",
+        detail: `${intentShifts.length} intent-shift event(s) detected (${intentShifts
+          .map((s) => `${s.siloName}: ${s.status}`)
+          .join(", ")}) — alerts & notes synced`,
+      });
+    }
   }
 
   // Optional Uploaded Template Auto-Fill
@@ -416,6 +440,7 @@ export async function buildSiteEvidenceBundle(
       clicksDeltaPct: Number(g.deltas.clicksPct.toFixed(1)),
     })),
     liveInternetRca: webRca,
+    detectedSiloIntentShifts: intentShifts,
   };
 
   return {

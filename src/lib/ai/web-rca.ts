@@ -20,11 +20,13 @@ export interface WebRcaSnippet {
   title: string;
   snippet: string;
   url: string;
+  publishedAt?: string;
 }
 
 export interface InternetRcaResult {
   fetchedAt: string;
   googleIncidents: GoogleSearchIncident[];
+  googleNewsEvents: WebRcaSnippet[];
   webSnippets: WebRcaSnippet[];
   error?: string;
 }
@@ -163,25 +165,102 @@ export async function searchWebForRca(query: string): Promise<WebRcaSnippet[]> {
   return snippets.slice(0, 5);
 }
 
+/**
+ * Searches Google News RSS for real-world external events (breaking news, launches,
+ * seasonal spikes, controversies) that can temporarily shift SERP intent.
+ */
+export async function searchGoogleNewsForEvent(
+  query: string,
+  options?: { afterDate?: string; beforeDate?: string; limit?: number }
+): Promise<WebRcaSnippet[]> {
+  const clean = query.trim().slice(0, 120);
+  if (!clean) return [];
+
+  const dateFilter = [
+    options?.afterDate ? `after:${options.afterDate}` : "",
+    options?.beforeDate ? `before:${options.beforeDate}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const fullQuery = dateFilter ? `${clean} ${dateFilter}` : clean;
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+    fullQuery
+  )}&hl=en-US&gl=US&ceid=US:en`;
+
+  try {
+    const res = await fetchWithTimeout(rssUrl, 4500);
+    if (!res.ok) return [];
+    const xml = await res.text();
+
+    const items: WebRcaSnippet[] = [];
+    const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+    const decodeXml = (s: string) =>
+      s
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    let match: RegExpExecArray | null;
+    const maxItems = options?.limit ?? 5;
+    while ((match = itemRe.exec(xml)) !== null && items.length < maxItems) {
+      const block = match[1];
+      const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(block);
+      const linkMatch = /<link>([\s\S]*?)<\/link>/i.exec(block);
+      const pubMatch = /<pubDate>([\s\S]*?)<\/pubDate>/i.exec(block);
+      const sourceMatch = /<source[^>]*>([\s\S]*?)<\/source>/i.exec(block);
+
+      const title = titleMatch ? decodeXml(titleMatch[1]) : "";
+      const url = linkMatch ? decodeXml(linkMatch[1]) : "";
+      const pubDate = pubMatch ? decodeXml(pubMatch[1]) : "";
+      const publisher = sourceMatch ? decodeXml(sourceMatch[1]) : "Google News";
+
+      if (title && url) {
+        items.push({
+          source: `Google News · ${publisher}`,
+          title,
+          snippet: pubDate ? `Published ${pubDate}` : "Google News external event match",
+          url,
+          publishedAt: pubDate || undefined,
+        });
+      }
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchInternetRcaEvidence(params: {
   question: string;
   hostname: string;
   clientName: string;
   days: number;
+  siloHint?: string;
 }): Promise<InternetRcaResult> {
   const searchQuery =
     /update|algorithm|core|spam|drop|crash|decline|outage/i.test(params.question)
       ? `Google Search core update ranking volatility ${new Date().getUTCFullYear()}`
       : `${params.clientName} ${params.hostname} SEO search news`;
 
-  const [googleIncidents, webSnippets] = await Promise.all([
+  const newsQuery = params.siloHint?.trim() || params.clientName || params.hostname;
+
+  const [googleIncidents, googleNewsEvents, webSnippets] = await Promise.all([
     fetchGoogleSearchIncidents(Math.max(params.days, 90)),
+    searchGoogleNewsForEvent(newsQuery, { limit: 4 }),
     searchWebForRca(searchQuery),
   ]);
 
   return {
     fetchedAt: new Date().toISOString(),
     googleIncidents,
+    googleNewsEvents,
     webSnippets,
   };
 }

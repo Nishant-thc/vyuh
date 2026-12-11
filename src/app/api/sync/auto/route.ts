@@ -10,6 +10,7 @@ import {
   syncLiveBingForSite,
   verifyBingApiKeyAndListSites,
 } from "@/lib/connectors/bing";
+import { detectAndAlertSiloIntentShifts } from "@/lib/semantic/intent-shift-detector";
 
 const FRESHNESS_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -173,10 +174,15 @@ export async function POST(request: Request) {
       });
     }
 
+    // Proactively scan silos for SERP Intent-Shift events (Clicks ↓ + Impressions ↑ + Pos dip/regain),
+    // search Google News for external causes, and auto-create project Alerts + timeline notes!
+    const intentShifts = await detectAndAlertSiloIntentShifts(user, site.id).catch(() => []);
+
     return NextResponse.json({
-      synced: refreshed,
+      synced: refreshed || intentShifts.some((s) => s.alertCreated),
       fresh: !refreshed,
       results,
+      intentShiftsDetected: intentShifts.length,
     });
   } catch (err) {
     if (err instanceof AuthorizationError) {
