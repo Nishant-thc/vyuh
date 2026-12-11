@@ -459,9 +459,149 @@ function buildDeterministicFallbackAnswer(
   question: string,
   bundle: Awaited<ReturnType<typeof buildSiteEvidenceBundle>>
 ): string {
-  const { overview, diagnosis, populatedTable } = bundle;
+  const { overview, diagnosis, striking, decay, ga4, bing, aiVis, populatedTable } = bundle;
+  const q = question.toLowerCase();
   const primary = diagnosis.anomalies[0];
 
+  // 1. Specific Question: Pages that fell completely (to 0) and/or need content refresh
+  if (/fall|fell|zero|0 click|refresh|decay|losing|drop.*page|page.*drop|update.*content|content.*refresh/.test(q)) {
+    const allDeclining = diagnosis.topDecliningPages;
+    const fellCompletely = allDeclining.filter((p) => p.previousClicks > 0 && p.clicks === 0);
+    const partialDeclines = allDeclining.filter((p) => p.clicks > 0);
+    const refreshList =
+      decay.candidates.length > 0
+        ? decay.candidates.slice(0, 6).map((d) => ({
+            url: d.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+            prev: d.peakPeriodClicks,
+            curr: d.recentPeriodClicks,
+            lost: d.lostClicks,
+            pct: -Math.round(d.decayPercent),
+            pos: Number(d.recentWeightedPosition.toFixed(1)),
+          }))
+        : partialDeclines.slice(0, 6).map((p) => ({
+            url: p.pageUrl,
+            prev: p.previousClicks,
+            curr: p.clicks,
+            lost: p.lostClicks,
+            pct: Math.round(p.deltaPct),
+            pos: p.position,
+          }));
+
+    const lines: string[] = [
+      `### Direct Answer — ${overview.site.clientName} (${overview.provenance.dateRange})`,
+      ``,
+      `#### 1. Pages That Fell Completely (Dropped to 0 Clicks)`,
+    ];
+
+    if (fellCompletely.length > 0) {
+      for (const p of fellCompletely) {
+        const why =
+          p.position <= 12
+            ? `Still on Page 1 (pos **${p.position}**) — likely SERP feature/AI Overview or weak title CTR; rewrite title/meta & check live SERP.`
+            : `Slipped to pos **${p.position}** — check indexing, internal links, and competitor freshness.`;
+        lines.push(
+          `- \`${p.pageUrl}\`: **${p.previousClicks} → 0 clicks (-100%)** · Avg Pos **${p.position}** — ${why}`
+        );
+      }
+    } else {
+      lines.push(`- No active pages dropped all the way to 0 clicks in this window.`);
+    }
+
+    lines.push(``, `#### 2. Pages That Urgently Need a Content Refresh`);
+    if (refreshList.length > 0) {
+      for (const r of refreshList) {
+        const action =
+          r.pos <= 15
+            ? `High-leverage refresh: update stats/year, tighten H1/title for CTR, and add FAQ schema (currently pos **${r.pos}**).`
+            : `Deep content refresh: expand topical coverage, update outdated sections, and add internal links from top-performing pages (slipped to pos **${r.pos}**).`;
+        lines.push(
+          `- \`${r.url}\`: **${r.prev} → ${r.curr} clicks (${r.pct}%, -${r.lost} lost)** — ${action}`
+        );
+      }
+    } else {
+      lines.push(`- No pages showed material click decay in this period.`);
+    }
+
+    if (diagnosis.topDecliningQueries.length > 0) {
+      lines.push(
+        ``,
+        `#### 3. Specific Queries Lost on These Pages`,
+        ...diagnosis.topDecliningQueries.slice(0, 5).map(
+          (dq) =>
+            `- \`${dq.query}\`: **${dq.previousClicks} → ${dq.clicks} clicks** (${dq.deltaPct}%, pos **${dq.position}**, ${dq.impressions} impressions)`
+        )
+      );
+    }
+
+    return lines.join("\n");
+  }
+
+  // 2. Specific Question: Striking distance / quick wins / opportunities
+  if (/striking|quick win|low hanging|opportunit|rank.*top|improve.*keyword/.test(q)) {
+    const lines = [
+      `### Top Low-Hanging Keyword Opportunities — ${overview.site.clientName} (${overview.provenance.dateRange})`,
+      ``,
+      ...(striking.candidates.length > 0
+        ? striking.candidates.slice(0, 8).map(
+            (s, i) =>
+              `${i + 1}. \`${s.query}\` — Pos **${formatPosition(s.weightedPosition)}** · **${formatNumber(s.impressions)}** impressions · **${s.clicks}** clicks → est. **+${s.estimatedIncrementalClicks} additional clicks** in Top 3`
+          )
+        : [`- No queries currently sit in striking distance (positions 4–15) above the impressions threshold.`]),
+    ];
+    return lines.join("\n");
+  }
+
+  // 3. Specific Question: GA4 / 404 / Channels / Conversions
+  if (/404|not found|ga4|session|channel|landing page|conversion|key event/.test(q) && ga4) {
+    const lines = [
+      `### Google Analytics 4 Breakdown — ${overview.site.clientName} (${ga4.dateRange})`,
+      `- **Sessions:** ${formatNumber(ga4.current.sessions)} (${formatDeltaPercent(ga4.deltas.sessionsPct)}) · **Active users:** ${formatNumber(ga4.current.users)} · **Key events:** ${formatNumber(ga4.current.keyEvents)}`,
+      ``,
+      `#### Top Channels`,
+      ...ga4.channels.slice(0, 5).map(
+        (c) => `- **${c.name}:** ${formatNumber(c.sessions)} sessions (${formatDeltaPercent(c.deltaPct)}) · ${c.keyEvents} key events`
+      ),
+    ];
+    if (ga4.notFoundPages.length > 0) {
+      lines.push(
+        ``,
+        `#### Top 404 / Not-Found Landing Pages (${ga4.notFoundPages.length} total)`,
+        ...ga4.notFoundPages.slice(0, 6).map(
+          (nf) => `- \`${nf.pagePath}\`: **${nf.sessions} sessions** — add a 301 redirect to the closest live page.`
+        )
+      );
+    }
+    return lines.join("\n");
+  }
+
+  // 4. Specific Question: AI Crawlers / ChatGPT / Perplexity / Claude
+  if (/ai|llm|chatgpt|claude|perplexity|gemini|crawler|bot/.test(q) && aiVis) {
+    return [
+      `### AI Crawler & LLM Visibility — ${overview.site.clientName} (${aiVis.dateRange})`,
+      `- **AI Crawler Hits:** ${formatNumber(aiVis.funnel.aiCrawlerHits)} (${formatDeltaPercent(aiVis.funnel.aiCrawlerDeltaPct)})`,
+      `- **AI-Referred Sessions (GA4):** ${formatNumber(aiVis.funnel.aiReferralSessions)} (${formatDeltaPercent(aiVis.funnel.aiReferralDeltaPct)})`,
+      `- **AI Key Events:** ${formatNumber(aiVis.funnel.aiKeyEvents)}`,
+      ``,
+      aiVis.citedPageGroups.length > 0
+        ? `#### Most Cited Page Groups\n` +
+          aiVis.citedPageGroups
+            .slice(0, 5)
+            .map((g) => `- **${g.groupName}:** ${formatNumber(g.botRequests)} AI bot hits · ${formatNumber(g.aiViews)} AI views`)
+            .join("\n")
+        : `- Connect Cloudflare read-only server logs in Connect Sources to see exact per-page AI bot crawl frequency.`,
+    ].join("\n");
+  }
+
+  // 5. Specific Question: Bing
+  if (/bing/.test(q) && bing) {
+    return [
+      `### Bing Webmaster Performance — ${overview.site.clientName} (${bing.dateRange})`,
+      `- **Clicks:** ${formatNumber(bing.current.clicks)} (${formatDeltaPercent(bing.deltas.clicksPct)}) · **Impressions:** ${formatNumber(bing.current.impressions)}`,
+      `- **Pages in Bing Index:** ${formatNumber(bing.current.inIndex)} · **Crawl Errors:** ${bing.current.crawlErrors} · **Inbound Links:** ${formatNumber(bing.current.inboundLinks)}`,
+    ].join("\n");
+  }
+
+  // 6. Broad RCA / Overview fallback
   const lines = [
     `### Root Cause Diagnosis — ${overview.site.clientName} (${overview.site.hostname})`,
     `**Primary Finding:** ${primary.title} (${primary.confidence} confidence)`,
