@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 import { recordAuditEvent } from "@/lib/audit";
 import { askLocalLlmAnalyst } from "@/lib/ai/local-llm";
+import type { UploadedTemplate } from "@/lib/ai/template-filler";
 
 export async function POST(request: Request) {
   try {
@@ -10,6 +11,11 @@ export async function POST(request: Request) {
       siteId?: string;
       question?: string;
       days?: number;
+      ollamaUrl?: string;
+      ollamaModel?: string;
+      ollamaApiKey?: string;
+      templateFile?: UploadedTemplate | null;
+      history?: Array<{ role: "user" | "assistant"; content: string }>;
     };
 
     if (!body.siteId || !body.question?.trim()) {
@@ -25,6 +31,11 @@ export async function POST(request: Request) {
       siteId: body.siteId,
       question: body.question.trim(),
       days: body.days ?? 28,
+      ollamaUrl: body.ollamaUrl,
+      ollamaModel: body.ollamaModel,
+      ollamaApiKey: body.ollamaApiKey,
+      templateFile: body.templateFile,
+      history: body.history,
     });
 
     await recordAuditEvent({
@@ -32,10 +43,15 @@ export async function POST(request: Request) {
       userId: user.id,
       clientId,
       channel: "AI_HELPER",
-      toolName: result.mode === "LOCAL_LLM" ? `local_llm:${result.model}` : "data_first_engine",
-      action: "LOCAL_AI_ANALYST_QUERY",
+      toolName: result.mode === "LOCAL_LLM" ? `ollama:${result.model}` : "data_first_engine",
+      action: "OLLAMA_AI_ANALYST_QUERY",
       target: body.siteId,
-      metadata: { question: body.question.slice(0, 120), mode: result.mode },
+      metadata: {
+        question: body.question.slice(0, 120),
+        mode: result.mode,
+        hasTemplate: Boolean(body.templateFile),
+        hasWebRca: Boolean(result.webRca),
+      },
     });
 
     return NextResponse.json(result);

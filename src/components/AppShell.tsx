@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getSessionUserId } from "@/lib/auth/session";
 import { signOutAction } from "@/app/connect/actions";
+import { GlobalAiDrawer } from "@/components/GlobalAiDrawer";
 import {
   LayoutGrid,
   Plug,
@@ -61,16 +62,34 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
 
   let user = null;
   let pendingApprovals = 0;
+  let authorizedSites: Array<{ id: string; clientName: string; hostname: string }> = [];
 
   try {
     user = await getCurrentUser();
     if (user.status === "ACTIVE" && user.authorizedClientIds.length > 0) {
-      pendingApprovals = await prisma.mcpApprovalRequest.count({
-        where: {
-          clientId: { in: user.authorizedClientIds },
-          status: "PENDING",
-        },
-      });
+      const [approvalsCount, sitesList] = await Promise.all([
+        prisma.mcpApprovalRequest.count({
+          where: {
+            clientId: { in: user.authorizedClientIds },
+            status: "PENDING",
+          },
+        }),
+        prisma.site.findMany({
+          where: { clientId: { in: user.authorizedClientIds } },
+          select: {
+            id: true,
+            hostname: true,
+            client: { select: { name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+      ]);
+      pendingApprovals = approvalsCount;
+      authorizedSites = sitesList.map((s) => ({
+        id: s.id,
+        hostname: s.hostname,
+        clientName: s.client.name,
+      }));
     }
   } catch {
     // Graceful fallback if DB is temporarily unreachable
@@ -176,6 +195,7 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
             children
           )}
         </main>
+        <GlobalAiDrawer sites={authorizedSites} />
       </div>
     </div>
   );
