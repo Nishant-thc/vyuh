@@ -11,6 +11,7 @@ import {
   GOOGLE_OAUTH_SCOPES,
   listGoogleProperties,
 } from "@/lib/connectors/google";
+import { isBingOAuthConfigured } from "@/lib/connectors/bing";
 
 export async function GET(request: Request) {
   const reqUrl = new URL(request.url);
@@ -40,6 +41,7 @@ export async function GET(request: Request) {
   }
 
   const isSignupMode = state.startsWith("signup:");
+  const isChainedFlow = state.includes(":chain:");
 
   try {
     const exchanged = await exchangeGoogleCode(code, redirectUri);
@@ -141,8 +143,22 @@ export async function GET(request: Request) {
       },
     });
 
+    // Chained 1-flow onboarding: Google (GSC + GA4) -> Bing Webmaster -> Cloudflare
+    if (isChainedFlow && isBingOAuthConfigured()) {
+      const existingBing = await prisma.sourceConnection.findFirst({
+        where: { orgId: activeUser.orgId, provider: "BING", status: "CONNECTED" },
+      });
+      if (!existingBing) {
+        return NextResponse.redirect(
+          `${baseUrl}/api/auth/bing?chain=cloudflare&gsc=${props.gscSites.length}&ga4=${props.ga4Properties.length}`
+        );
+      }
+    }
+
     return NextResponse.redirect(
-      `${baseUrl}/connect?google=connected&gsc=${props.gscSites.length}&ga4=${props.ga4Properties.length}`
+      `${baseUrl}/connect?google=connected&gsc=${props.gscSites.length}&ga4=${props.ga4Properties.length}${
+        isChainedFlow ? "&next=cloudflare" : ""
+      }`
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Google connection failed";

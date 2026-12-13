@@ -17,6 +17,7 @@ export async function GET(request: Request) {
   const redirectUri = `${baseUrl}/api/auth/google/callback`;
   const { searchParams } = reqUrl;
   const mode = searchParams.get("mode") === "signup" ? "signup" : "connect";
+  const shouldChain = mode === "signup" || searchParams.get("chain") === "all";
 
   if (!isGoogleOAuthConfigured()) {
     const dest = mode === "signup" ? "/signup" : "/connect";
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
   }
 
   const nonce = crypto.randomBytes(16).toString("hex");
-  const state = `${mode}:${nonce}`;
+  const state = `${mode}:${shouldChain ? "chain" : "single"}:${nonce}`;
   const cookieStore = await cookies();
   cookieStore.set("o_plus_google_oauth_state", state, {
     httpOnly: true,

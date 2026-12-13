@@ -18,15 +18,22 @@ export async function GET(request: Request) {
   const state = searchParams.get("state");
   const error = searchParams.get("error");
 
-  if (error) {
-    return NextResponse.redirect(
-      `${baseUrl}/connect?error=${encodeURIComponent(`Bing OAuth denied: ${error}`)}`
-    );
-  }
-
   const cookieStore = await cookies();
   const expectedState = cookieStore.get("o_plus_bing_oauth_state")?.value;
   cookieStore.delete("o_plus_bing_oauth_state");
+
+  const [chainNext, gscCount, ga4Count] = (state ?? expectedState ?? "").split(":");
+  const isChainedCf = chainNext === "cf";
+  const googleParams = gscCount ? `&google=connected&gsc=${gscCount}&ga4=${ga4Count || "0"}` : "";
+
+  if (error) {
+    // Graceful skip if user cancels Bing during chained sign-up — continue to Cloudflare/Connect!
+    return NextResponse.redirect(
+      `${baseUrl}/connect?${isChainedCf ? "next=cloudflare" : ""}${googleParams}&info=${encodeURIComponent(
+        "Bing skipped — you can connect Bing anytime below."
+      )}`
+    );
+  }
 
   if (!code || !state || state !== expectedState) {
     return NextResponse.redirect(
@@ -70,7 +77,9 @@ export async function GET(request: Request) {
     });
 
     return NextResponse.redirect(
-      `${baseUrl}/connect?bing=connected&sites=${sitesData.sites.length}`
+      `${baseUrl}/connect?bing=connected&sites=${sitesData.sites.length}${googleParams}${
+        isChainedCf ? "&next=cloudflare" : ""
+      }`
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Bing connection failed";

@@ -1,23 +1,13 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { isGoogleOAuthConfigured } from "@/lib/connectors/google";
-import {
-  autoMatchBingSites,
-  autoMatchGoogleProperties,
-  type DiscoveredGa4Property,
-  type DiscoveredGscProperty,
+import type {
+  DiscoveredGa4Property,
+  DiscoveredGscProperty,
 } from "@/lib/connectors/property-matcher";
-import {
-  autoMatchCloudflareZones,
-  type DiscoveredCloudflareZone,
-} from "@/lib/connectors/cloudflare";
-import { FriendlyOnboardingWizard } from "@/components/FriendlyOnboardingWizard";
-import { ConnectWizard } from "@/components/ConnectWizard";
-import { BulkPropertyImporter } from "@/components/BulkPropertyImporter";
-import {
-  UnifiedAgencyAccountsBar,
-  type ConnectedAccountCard,
-} from "@/components/UnifiedAgencyAccountsBar";
+import type { DiscoveredCloudflareZone } from "@/lib/connectors/cloudflare";
+import type { ConnectedAccountCard } from "@/components/UnifiedAgencyAccountsBar";
+import { ConnectAccountsStrip } from "@/components/ConnectAccountsStrip";
 import { ClientPlatformMappingTable } from "@/components/ClientPlatformMappingTable";
 import { Plug } from "lucide-react";
 
@@ -29,12 +19,15 @@ export default async function ConnectSourcesPage({
     google?: string;
     gsc?: string;
     ga4?: string;
+    bing?: string;
+    sites?: string;
+    next?: string;
+    info?: string;
     error?: string;
   }>;
 }) {
   const sp = await searchParams;
   const user = await getCurrentUser();
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
 
   const [sites, connections] = await Promise.all([
     prisma.site.findMany({
@@ -52,16 +45,7 @@ export default async function ConnectSourcesPage({
   const allGa4: DiscoveredGa4Property[] = [];
   const allBing: Array<{ url: string; isVerified: boolean }> = [];
   const allCfZones: DiscoveredCloudflareZone[] = [];
-  const googleConnectedEmails: string[] = [];
-  const connectedAccountCards: ConnectedAccountCard[] = [];
-  const pendingCfRequests: Array<{
-    id: string;
-    siteId: string;
-    hostname: string;
-    ownerEmail: string;
-    status: string;
-    clientSubmitUrl: string;
-  }> = [];
+  const googleAccountCards: ConnectedAccountCard[] = [];
 
   for (const c of connections) {
     try {
@@ -70,13 +54,9 @@ export default async function ConnectSourcesPage({
         ga4Properties?: DiscoveredGa4Property[];
         sites?: Array<{ url: string; isVerified: boolean }>;
         zones?: DiscoveredCloudflareZone[];
-        siteId?: string;
-        hostname?: string;
-        ownerEmail?: string;
-        clientSubmitUrl?: string;
       };
+
       if (c.provider === "GOOGLE") {
-        googleConnectedEmails.push(c.accountEmail);
         if (meta.gscSites) {
           allGsc.push(
             ...meta.gscSites.map((s) => ({
@@ -93,7 +73,7 @@ export default async function ConnectSourcesPage({
             }))
           );
         }
-        connectedAccountCards.push({
+        googleAccountCards.push({
           id: c.id,
           email: c.accountEmail,
           gscCount: meta.gscSites?.length ?? 0,
@@ -101,7 +81,8 @@ export default async function ConnectSourcesPage({
           status: c.status,
           gscProperties: (meta.gscSites ?? []).map((s) => s.siteUrl),
           ga4Properties: (meta.ga4Properties ?? []).map(
-            (p) => `${p.accountName ? `${p.accountName} › ` : ""}${p.displayName} (${p.propertyId})`
+            (p) =>
+              `${p.accountName ? `${p.accountName} › ` : ""}${p.displayName} (${p.propertyId})`
           ),
         });
       } else if (c.provider === "BING" && meta.sites) {
@@ -109,52 +90,75 @@ export default async function ConnectSourcesPage({
       } else if (c.provider === "CLOUDFLARE" && meta.zones) {
         allCfZones.push(...meta.zones);
       }
-      if (
-        (c.provider === "CLOUDFLARE_REQUEST" || c.provider === "CLOUDFLARE") &&
-        meta.siteId &&
-        meta.ownerEmail
-      ) {
-        pendingCfRequests.push({
-          id: c.id,
-          siteId: meta.siteId,
-          hostname: meta.hostname ?? "",
-          ownerEmail: meta.ownerEmail,
-          status: c.status,
-          clientSubmitUrl: meta.clientSubmitUrl ?? "",
-        });
-      }
     } catch {
-      // ignore
+      // ignore malformed metadata
     }
   }
-
-  const googleMatches = autoMatchGoogleProperties(allGsc, allGa4);
-  const bingMatches = autoMatchBingSites(
-    allBing,
-    sites.map((s) => ({ id: s.id, hostname: s.hostname }))
-  );
-  const cloudflareMatches = autoMatchCloudflareZones(
-    allCfZones,
-    sites.map((s) => ({ id: s.id, hostname: s.hostname }))
-  );
 
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 flex items-center gap-2">
           <Plug className="h-6 w-6 text-teal-600" />
-          Connect Your Data Sources
+          Connect Sources &amp; Property Mapping
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Sign in with one or multiple Google emails into this single agency workspace, pull all GSC, GA4 &amp; Bing properties, and align them into unified client projects.
+          Connect your agency accounts below, then pick the exact property for each client in the table.
         </p>
       </div>
 
-      <UnifiedAgencyAccountsBar
-        accounts={connectedAccountCards}
+      {sp.welcome && (
+        <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900">
+          Welcome, <strong>{user.name}</strong>! Connect Google below to pull all your GSC &amp; GA4 properties into the mapping table.
+        </div>
+      )}
+      {sp.google === "connected" && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          Google connected! Discovered <strong>{sp.gsc ?? 0}</strong> GSC property(ies) and{" "}
+          <strong>{sp.ga4 ?? 0}</strong> GA4 property(ies).
+          {sp.bing === "connected" && (
+            <>
+              {" "}Bing Webmaster connected too (<strong>{sp.sites ?? 0}</strong> site(s)).
+            </>
+          )}
+          {sp.next === "cloudflare"
+            ? " Final optional step: connect Cloudflare read-only logs below (or skip and map your properties in the table)."
+            : " Map them in the table below and click Save All & Sync."}
+        </div>
+      )}
+      {sp.bing === "connected" && sp.google !== "connected" && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+          Bing Webmaster connected! Discovered <strong>{sp.sites ?? 0}</strong> site(s).
+          {sp.next === "cloudflare" &&
+            " Next step: connect Cloudflare read-only logs below (or skip anytime)."}
+        </div>
+      )}
+      {sp.info && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          {sp.info}
+        </div>
+      )}
+      {sp.error && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+          {sp.error}
+        </div>
+      )}
+
+      {/* 1. Compact 3-Card Platform Accounts Strip */}
+      <ConnectAccountsStrip
+        googleAccounts={googleAccountCards}
         googleConfigured={isGoogleOAuthConfigured()}
+        bingSiteCount={allBing.length}
+        cloudflareZoneCount={allCfZones.length}
+        autoOpenCloudflare={sp.next === "cloudflare"}
+        sites={sites.map((s) => ({
+          id: s.id,
+          clientName: s.client.name,
+          gscProperty: s.gscProperty,
+        }))}
       />
 
+      {/* 2. Single Unified Client-to-Platform Mapping Table */}
       <ClientPlatformMappingTable
         initialRows={sites.map((s) => ({
           rowKey: s.id,
@@ -170,91 +174,6 @@ export default async function ConnectSourcesPage({
         ga4Options={allGa4}
         bingOptions={allBing}
         cloudflareOptions={allCfZones}
-      />
-
-      {sp.welcome && (
-        <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900">
-          Welcome, <strong>{user.name}</strong>! Connect Google below to import all your
-          properties in under 2 minutes.
-        </div>
-      )}
-      {sp.google === "connected" && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-          Google connected! Discovered <strong>{sp.gsc ?? 0}</strong> GSC property(ies)
-          and <strong>{sp.ga4 ?? 0}</strong> GA4 property(ies). Review them below and
-          click <strong>Import All Selected</strong>.
-        </div>
-      )}
-      {sp.error && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
-          {sp.error}
-        </div>
-      )}
-
-      <FriendlyOnboardingWizard
-        googleConnectedEmails={googleConnectedEmails}
-        googleMatches={googleMatches}
-        ga4Options={allGa4}
-        bingMatches={bingMatches}
-        pendingCfRequests={pendingCfRequests}
-        sites={sites.map((s) => ({
-          id: s.id,
-          clientName: s.client.name,
-          hostname: s.hostname,
-          gscProperty: s.gscProperty,
-          ga4Property: s.ga4Property,
-          bingProperty: s.bingProperty,
-          isDemo: s.client.isDemo,
-        }))}
-        advancedChildren={
-          <>
-            <BulkPropertyImporter
-              baseUrl={baseUrl}
-              googleMatches={googleMatches}
-              ga4Options={allGa4}
-              bingMatches={bingMatches}
-              cloudflareMatches={cloudflareMatches}
-            />
-            <ConnectWizard
-              baseUrl={baseUrl}
-              googleConfigured={isGoogleOAuthConfigured()}
-              cruxConfigured={Boolean(process.env.CRUX_API_KEY)}
-              sites={sites.map((s) => ({
-                id: s.id,
-                clientName: s.client.name,
-                hostname: s.hostname,
-                gscProperty: s.gscProperty,
-                ga4Property: s.ga4Property,
-                bingProperty: s.bingProperty,
-                logServerType: s.logServerType,
-                hasLogToken: Boolean(s.logIngestTokenHash),
-                isDemo: s.client.isDemo,
-              }))}
-              connections={connections.map((c) => {
-                let gscCount = 0;
-                let ga4Count = 0;
-                try {
-                  const meta = JSON.parse(c.metadataJson) as {
-                    gscSites?: unknown[];
-                    ga4Properties?: unknown[];
-                  };
-                  gscCount = meta.gscSites?.length ?? 0;
-                  ga4Count = meta.ga4Properties?.length ?? 0;
-                } catch {
-                  // ignore
-                }
-                return {
-                  id: c.id,
-                  provider: c.provider,
-                  accountEmail: c.accountEmail,
-                  status: c.status,
-                  gscCount,
-                  ga4Count,
-                };
-              })}
-            />
-          </>
-        }
       />
     </div>
   );
