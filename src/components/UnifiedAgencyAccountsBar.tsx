@@ -97,6 +97,43 @@ export function UnifiedAgencyAccountsBar({
                 <div className="text-[11px] text-slate-600">
                   <strong>{acc.gscCount}</strong> GSC properties · <strong>{acc.ga4Count}</strong> GA4 properties pooled into this agency workspace
                 </div>
+                {(acc.gscProperties.length > 0 || acc.ga4Properties.length > 0) && (
+                  <details className="pt-1">
+                    <summary className="text-[11px] font-medium text-teal-700 cursor-pointer hover:underline select-none">
+                      View complete property names ({acc.gscProperties.length} GSC · {acc.ga4Properties.length} GA4)
+                    </summary>
+                    <div className="mt-2 space-y-2 max-h-40 overflow-y-auto pr-1 text-[10px]">
+                      {acc.gscProperties.length > 0 && (
+                        <div>
+                          <div className="font-semibold uppercase text-slate-500 mb-0.5">
+                            Google Search Console
+                          </div>
+                          <ul className="space-y-0.5 font-mono text-slate-700">
+                            {acc.gscProperties.map((p) => (
+                              <li key={p} className="truncate" title={p}>
+                                {p}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {acc.ga4Properties.length > 0 && (
+                        <div>
+                          <div className="font-semibold uppercase text-slate-500 mb-0.5">
+                            Google Analytics 4
+                          </div>
+                          <ul className="space-y-0.5 text-slate-700">
+                            {acc.ga4Properties.map((p) => (
+                              <li key={p} className="truncate" title={p}>
+                                {p}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
               </div>
             ))}
           </div>

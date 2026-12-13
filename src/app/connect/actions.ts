@@ -21,7 +21,12 @@ import {
   getCurrentUser,
 } from "@/lib/auth/rbac";
 import { recordAuditEvent } from "@/lib/audit";
-import { syncLiveGa4ForSite, syncLiveGscForSite } from "@/lib/connectors/google";
+import {
+  getFreshGoogleAccessToken,
+  listGoogleProperties,
+  syncLiveGa4ForSite,
+  syncLiveGscForSite,
+} from "@/lib/connectors/google";
 import {
   syncLiveBingForSite,
   verifyBingApiKeyAndListSites,
@@ -641,4 +646,248 @@ export async function syncCloudflareZoneForSiteAction(siteId: string, zoneId: st
 
   revalidatePath(`/sites/${siteId}/crawlers`);
   return res;
+}
+
+/**
+ * Re-fetches ALL live GSC & GA4 properties across every connected Google account in this agency
+ * so newly added or previously truncated properties appear immediately without re-signing in.
+ */
+export async function refreshAllConnectedPropertiesAction() {
+  const user = await getCurrentUser();
+  assertPermission(user, "manage_sources");
+
+  const googleConns = await prisma.sourceConnection.findMany({
+    where: { orgId: user.orgId, provider: "GOOGLE" },
+    orderBy: { updatedAt: "desc" },
+  });
+
+  let refreshedAccounts = 0;
+  let totalGsc = 0;
+  let totalGa4 = 0;
+  const errors: string[] = [];
+
+  for (const conn of googleConns) {
+    try {
+      const accessToken = await getFreshGoogleAccessToken(conn.id);
+      const props = await listGoogleProperties(accessToken);
+      await prisma.sourceConnection.update({
+        where: { id: conn.id },
+        data: {
+          status: "CONNECTED",
+          errorMessage: null,
+          lastSuccessAt: new Date(),
+          metadataJson: JSON.stringify(props),
+        },
+      });
+      refreshedAccounts += 1;
+      totalGsc += props.gscSites.length;
+      totalGa4 += props.ga4Properties.length;
+    } catch (err) {
+      errors.push(`${conn.accountEmail}: ${err instanceof Error ? err.message : "refresh failed"}`);
+    }
+  }
+
+  revalidatePath("/connect");
+  return { refreshedAccounts, totalGsc, totalGa4, errors };
+}
+
+/**
+ * Saves per-client property mappings across all platforms (GSC, GA4, Bing, Cloudflare)
+ * from the unified mapping table, creating new clients/sites for newly added rows,
+ * and triggers live sync using the exact Google account that owns each selected property.
+ */
+export async function saveClientPlatformMappingsAction(
+  rows: Array<{
+    siteId?: string;
+    clientName: string;
+    gscProperty: string;
+    ga4Property: string | null;
+    bingProperty: string | null;
+    cloudflareZoneId?: string | null;
+  }>,
+  syncAfterSave = true
+) {
+  const user = await getCurrentUser();
+  assertPermission(user, "manage_sources");
+
+  const googleConns = await prisma.sourceConnection.findMany({
+    where: { orgId: user.orgId, provider: "GOOGLE", status: "CONNECTED" },
+    orderBy: { updatedAt: "desc" },
+  });
+
+  // Helper: pick the exact Google connection that owns a given GSC or GA4 property
+  function findGoogleConnFor(gscProp?: string, ga4Prop?: string | null) {
+    for (const c of googleConns) {
+      try {
+        const meta = JSON.parse(c.metadataJson) as {
+          gscSites?: Array<{ siteUrl: string }>;
+          ga4Properties?: Array<{ propertyId: string }>;
+        };
+        if (gscProp && meta.gscSites?.some((s) => s.siteUrl === gscProp)) return c;
+        if (ga4Prop && meta.ga4Properties?.some((p) => p.propertyId === ga4Prop)) return c;
+      } catch {
+        // ignore
+      }
+    }
+    return googleConns[0] ?? null;
+  }
+
+  let createdCount = 0;
+  let updatedCount = 0;
+  let syncedCount = 0;
+
+  const savedSites: Array<{
+    id: string;
+    hostname: string;
+    gscProperty: string;
+    ga4Property: string | null;
+    cloudflareZoneId?: string | null;
+  }> = [];
+
+  for (const row of rows) {
+    const cleanGsc = row.gscProperty.trim();
+    const cleanName = row.clientName.trim();
+    if (!cleanGsc && !row.siteId) continue;
+
+    const derivedHost = normalizeHostname(cleanGsc || row.bingProperty || cleanName);
+
+    if (row.siteId) {
+      await assertSiteAccess(user, row.siteId, "manage_sources");
+      const existing = await prisma.site.findUnique({
+        where: { id: row.siteId },
+        include: { client: true },
+      });
+      if (!existing) continue;
+
+      if (cleanName && cleanName !== existing.client.name) {
+        await prisma.client.update({
+          where: { id: existing.clientId },
+          data: { name: cleanName },
+        });
+      }
+
+      const updated = await prisma.site.update({
+        where: { id: existing.id },
+        data: {
+          ...(cleanGsc ? { gscProperty: cleanGsc } : {}),
+          ...(derivedHost ? { hostname: derivedHost } : {}),
+          ga4Property: row.ga4Property || null,
+          bingProperty: row.bingProperty || null,
+        },
+      });
+      savedSites.push({
+        id: updated.id,
+        hostname: updated.hostname,
+        gscProperty: updated.gscProperty,
+        ga4Property: updated.ga4Property,
+        cloudflareZoneId: row.cloudflareZoneId,
+      });
+      updatedCount += 1;
+    } else {
+      const host = derivedHost || "site.local";
+      const slug = `${host.replace(/[^a-z0-9]+/g, "-")}-${crypto.randomBytes(2).toString("hex")}`;
+      const rawLogToken = `oplus_log_${crypto.randomBytes(20).toString("hex")}`;
+
+      const client = await prisma.client.create({
+        data: {
+          orgId: user.orgId,
+          name: cleanName || deriveClientNameFromHostname(host),
+          slug,
+          groupName: "Connected Accounts",
+          brandedTermsJson: JSON.stringify([deriveBrandTermFromHostname(host)]),
+          isDemo: false,
+        },
+      });
+
+      const created = await prisma.site.create({
+        data: {
+          clientId: client.id,
+          hostname: host,
+          gscProperty: cleanGsc,
+          ga4Property: row.ga4Property || null,
+          bingProperty: row.bingProperty || null,
+          syncStatus: "HEALTHY",
+          logIngestTokenHash: sha256Hex(rawLogToken),
+        },
+      });
+      savedSites.push({
+        id: created.id,
+        hostname: created.hostname,
+        gscProperty: created.gscProperty,
+        ga4Property: created.ga4Property,
+        cloudflareZoneId: row.cloudflareZoneId,
+      });
+      createdCount += 1;
+    }
+  }
+
+  if (syncAfterSave) {
+    const cfConn = await prisma.sourceConnection.findFirst({
+      where: { orgId: user.orgId, provider: "CLOUDFLARE", status: "CONNECTED" },
+      orderBy: { updatedAt: "desc" },
+    });
+    const cfToken =
+      cfConn?.encryptedCredentials
+        ? (JSON.parse(decryptSecret(cfConn.encryptedCredentials)) as { apiToken?: string }).apiToken
+        : undefined;
+
+    await Promise.all(
+      savedSites.slice(0, 12).map(async (site) => {
+        const gscConn = findGoogleConnFor(site.gscProperty, null);
+        if (gscConn && site.gscProperty) {
+          try {
+            await syncLiveGscForSite({
+              orgId: user.orgId,
+              siteId: site.id,
+              connectionId: gscConn.id,
+              gscProperty: site.gscProperty,
+              days: 28,
+            });
+            syncedCount += 1;
+          } catch {
+            // non-blocking
+          }
+        }
+        const ga4Conn = findGoogleConnFor(undefined, site.ga4Property);
+        if (ga4Conn && site.ga4Property) {
+          try {
+            await syncLiveGa4ForSite({
+              siteId: site.id,
+              connectionId: ga4Conn.id,
+              ga4Property: site.ga4Property,
+              days: 28,
+            });
+          } catch {
+            // non-blocking
+          }
+        }
+        if (cfToken && site.cloudflareZoneId) {
+          try {
+            await syncLiveCloudflareZoneAnalytics({
+              siteId: site.id,
+              apiToken: cfToken,
+              zoneId: site.cloudflareZoneId,
+              days: 14,
+            });
+          } catch {
+            // non-blocking
+          }
+        }
+      })
+    );
+  }
+
+  await recordAuditEvent({
+    orgId: user.orgId,
+    userId: user.id,
+    channel: "UI",
+    action: "CLIENT_PLATFORM_MAPPINGS_SAVED",
+    metadata: { createdCount, updatedCount, syncedCount },
+  });
+
+  revalidatePath("/");
+  revalidatePath("/connect");
+  revalidatePath("/industry-pulse");
+
+  return { createdCount, updatedCount, syncedCount };
 }

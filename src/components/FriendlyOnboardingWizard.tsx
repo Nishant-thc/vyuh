@@ -340,7 +340,7 @@ export function FriendlyOnboardingWizard({
                         className="accent-teal-600"
                       />
                       <div>
-                        <span className="font-semibold text-slate-900">{m.hostname}</span>
+                        <span className="font-semibold font-mono text-slate-900">{m.gscSiteUrl}</span>
                         <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
                           GSC
                         </span>
@@ -359,7 +359,7 @@ export function FriendlyOnboardingWizard({
                       <option value="">No GA4 matched</option>
                       {ga4Options.map((g) => (
                         <option key={g.propertyId} value={g.propertyId}>
-                          GA4: {g.displayName}
+                          GA4: {g.accountName ? `${g.accountName} › ` : ""}{g.displayName} ({g.propertyId})
                         </option>
                       ))}
                     </select>

@@ -33,11 +33,14 @@ export function deriveClientNameFromHostname(hostname: string): string {
 export interface DiscoveredGscProperty {
   siteUrl: string;
   permissionLevel: string;
+  accountEmail?: string;
 }
 
 export interface DiscoveredGa4Property {
   propertyId: string;
   displayName: string;
+  accountName?: string;
+  accountEmail?: string;
 }
 
 export interface MatchedGoogleProperty {

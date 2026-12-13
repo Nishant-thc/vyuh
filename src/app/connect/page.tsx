@@ -18,6 +18,7 @@ import {
   UnifiedAgencyAccountsBar,
   type ConnectedAccountCard,
 } from "@/components/UnifiedAgencyAccountsBar";
+import { ClientPlatformMappingTable } from "@/components/ClientPlatformMappingTable";
 import { Plug } from "lucide-react";
 
 export default async function ConnectSourcesPage({
@@ -76,8 +77,22 @@ export default async function ConnectSourcesPage({
       };
       if (c.provider === "GOOGLE") {
         googleConnectedEmails.push(c.accountEmail);
-        if (meta.gscSites) allGsc.push(...meta.gscSites);
-        if (meta.ga4Properties) allGa4.push(...meta.ga4Properties);
+        if (meta.gscSites) {
+          allGsc.push(
+            ...meta.gscSites.map((s) => ({
+              ...s,
+              accountEmail: c.accountEmail,
+            }))
+          );
+        }
+        if (meta.ga4Properties) {
+          allGa4.push(
+            ...meta.ga4Properties.map((p) => ({
+              ...p,
+              accountEmail: c.accountEmail,
+            }))
+          );
+        }
         connectedAccountCards.push({
           id: c.id,
           email: c.accountEmail,
@@ -85,7 +100,9 @@ export default async function ConnectSourcesPage({
           ga4Count: meta.ga4Properties?.length ?? 0,
           status: c.status,
           gscProperties: (meta.gscSites ?? []).map((s) => s.siteUrl),
-          ga4Properties: (meta.ga4Properties ?? []).map((p) => p.displayName),
+          ga4Properties: (meta.ga4Properties ?? []).map(
+            (p) => `${p.accountName ? `${p.accountName} › ` : ""}${p.displayName} (${p.propertyId})`
+          ),
         });
       } else if (c.provider === "BING" && meta.sites) {
         allBing.push(...meta.sites);
@@ -136,6 +153,23 @@ export default async function ConnectSourcesPage({
       <UnifiedAgencyAccountsBar
         accounts={connectedAccountCards}
         googleConfigured={isGoogleOAuthConfigured()}
+      />
+
+      <ClientPlatformMappingTable
+        initialRows={sites.map((s) => ({
+          rowKey: s.id,
+          siteId: s.id,
+          clientName: s.client.name,
+          gscProperty: s.gscProperty,
+          ga4Property: s.ga4Property ?? "",
+          bingProperty: s.bingProperty ?? "",
+          cloudflareZoneId: "",
+          isDemo: s.client.isDemo,
+        }))}
+        gscOptions={allGsc}
+        ga4Options={allGa4}
+        bingOptions={allBing}
+        cloudflareOptions={allCfZones}
       />
 
       {sp.welcome && (

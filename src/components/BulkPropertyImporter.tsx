@@ -170,9 +170,9 @@ export default {
                     className="accent-teal-600"
                   />
                   <div>
-                    <div className="font-semibold text-slate-900">{m.hostname}</div>
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      {m.gscSiteUrl}
+                    <div className="font-semibold font-mono text-slate-900">{m.gscSiteUrl}</div>
+                    <div className="text-[11px] text-slate-400">
+                      Domain: {m.hostname}
                     </div>
                   </div>
                 </label>

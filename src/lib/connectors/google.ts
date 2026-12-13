@@ -148,16 +148,17 @@ export async function getFreshGoogleAccessToken(connectionId: string): Promise<s
 
 export async function listGoogleProperties(accessToken: string): Promise<{
   gscSites: Array<{ siteUrl: string; permissionLevel: string }>;
-  ga4Properties: Array<{ propertyId: string; displayName: string }>;
+  ga4Properties: Array<{ propertyId: string; displayName: string; accountName?: string }>;
 }> {
-  const [gscRes, ga4Res] = await Promise.all([
-    fetch("https://www.googleapis.com/webmasters/v3/sites", {
+  // Fetch ALL GSC properties via official Search Console v1 API (fallback to legacy webmasters v3)
+  let gscRes = await fetch("https://searchconsole.googleapis.com/webmasters/v3/sites", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!gscRes.ok) {
+    gscRes = await fetch("https://www.googleapis.com/webmasters/v3/sites", {
       headers: { Authorization: `Bearer ${accessToken}` },
-    }),
-    fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }),
-  ]);
+    });
+  }
 
   const gscSites: Array<{ siteUrl: string; permissionLevel: string }> = [];
   if (gscRes.ok) {
@@ -165,23 +166,50 @@ export async function listGoogleProperties(accessToken: string): Promise<{
       siteEntry?: Array<{ siteUrl: string; permissionLevel: string }>;
     };
     for (const s of gscJson.siteEntry ?? []) {
-      gscSites.push({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel });
+      if (s.siteUrl) {
+        gscSites.push({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel });
+      }
     }
+    gscSites.sort((a, b) => a.siteUrl.localeCompare(b.siteUrl));
   }
 
-  const ga4Properties: Array<{ propertyId: string; displayName: string }> = [];
-  if (ga4Res.ok) {
+  // Paginate ALL GA4 accountSummaries (pageSize=200 + nextPageToken) so agency accounts with >50 properties never truncate
+  const ga4Properties: Array<{ propertyId: string; displayName: string; accountName?: string }> = [];
+  let nextPageToken: string | undefined = undefined;
+  let pagesFetched = 0;
+
+  while (pagesFetched < 20) {
+    const ga4Url = new URL("https://analyticsadmin.googleapis.com/v1beta/accountSummaries");
+    ga4Url.searchParams.set("pageSize", "200");
+    if (nextPageToken) ga4Url.searchParams.set("pageToken", nextPageToken);
+
+    const ga4Res = await fetch(ga4Url.toString(), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!ga4Res.ok) break;
+
     const ga4Json = (await ga4Res.json()) as {
       accountSummaries?: Array<{
+        displayName?: string;
         propertySummaries?: Array<{ property: string; displayName: string }>;
       }>;
+      nextPageToken?: string;
     };
     for (const acc of ga4Json.accountSummaries ?? []) {
       for (const p of acc.propertySummaries ?? []) {
-        ga4Properties.push({ propertyId: p.property, displayName: p.displayName });
+        ga4Properties.push({
+          propertyId: p.property,
+          displayName: p.displayName,
+          accountName: acc.displayName,
+        });
       }
     }
+    nextPageToken = ga4Json.nextPageToken;
+    pagesFetched += 1;
+    if (!nextPageToken) break;
   }
+
+  ga4Properties.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
   return { gscSites, ga4Properties };
 }
