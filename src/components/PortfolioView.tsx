@@ -362,8 +362,11 @@ export function PortfolioView({
                       {s.pinned && (
                         <Pin className="h-3 w-3 text-teal-600 shrink-0" />
                       )}
-                      <span className="text-sm font-semibold text-slate-900 truncate group-hover:text-teal-700">
-                        {s.hostname}
+                      <span
+                        className="text-sm font-semibold text-slate-900 truncate group-hover:text-teal-700 font-mono"
+                        title={s.gscProperty || s.hostname}
+                      >
+                        {s.gscProperty || s.hostname}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 truncate">

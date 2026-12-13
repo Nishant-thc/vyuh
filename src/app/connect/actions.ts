@@ -331,6 +331,7 @@ export async function bulkImportPropertiesAction(
     where: { client: { orgId: user.orgId } },
     select: { id: true, hostname: true, gscProperty: true, ga4Property: true, bingProperty: true },
   });
+  const byExactGsc = new Map(existingSites.map((s) => [s.gscProperty.toLowerCase(), s]));
   const byHost = new Map(existingSites.map((s) => [normalizeHostname(s.hostname), s]));
 
   let createdCount = 0;
@@ -346,7 +347,11 @@ export async function bulkImportPropertiesAction(
     const host = normalizeHostname(item.hostname);
     if (!host) continue;
 
-    const existing = byHost.get(host);
+    // Match by EXACT gscProperty when provided so https://www.mgmotor.co.in/ and https://mgmotor.co.in/
+    // NEVER overwrite each other! Only fall back to hostname match for Bing-only items.
+    const existing = item.gscProperty
+      ? byExactGsc.get(item.gscProperty.toLowerCase())
+      : byHost.get(host);
     if (existing) {
       const updated = await prisma.site.update({
         where: { id: existing.id },
@@ -391,6 +396,7 @@ export async function bulkImportPropertiesAction(
         logIngestTokenHash: sha256Hex(rawLogToken),
       },
     });
+    byExactGsc.set(created.gscProperty.toLowerCase(), created);
     byHost.set(host, created);
     importedSites.push({
       id: created.id,
@@ -766,6 +772,7 @@ export async function saveClientPlatformMappingsAction(
         });
       }
 
+      const gscChanged = Boolean(cleanGsc) && cleanGsc !== existing.gscProperty;
       const updated = await prisma.site.update({
         where: { id: existing.id },
         data: {
@@ -775,6 +782,15 @@ export async function saveClientPlatformMappingsAction(
           bingProperty: row.bingProperty || null,
         },
       });
+      if (gscChanged) {
+        // Clear stale GSC facts from the previous property so the newly selected property syncs cleanly
+        await Promise.all([
+          prisma.gscDailyTotal.deleteMany({ where: { siteId: existing.id } }),
+          prisma.gscQueryFact.deleteMany({ where: { siteId: existing.id } }),
+          prisma.gscPageFact.deleteMany({ where: { siteId: existing.id } }),
+          prisma.gscQueryPageFact.deleteMany({ where: { siteId: existing.id } }),
+        ]);
+      }
       savedSites.push({
         id: updated.id,
         hostname: updated.hostname,

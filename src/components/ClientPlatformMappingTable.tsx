@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   refreshAllConnectedPropertiesAction,
   saveClientPlatformMappingsAction,
@@ -53,11 +54,17 @@ export function ClientPlatformMappingTable({
   bingOptions: DiscoveredBingOption[];
   cloudflareOptions: DiscoveredCloudflareZone[];
 }) {
+  const router = useRouter();
   const [rows, setRows] = useState<ClientMappingRow[]>(initialRows);
   const [search, setSearch] = useState("");
   const [isPending, startTransition] = useTransition();
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Keep table rows synchronized after Save or Refresh Properties triggers router.refresh()
+  useEffect(() => {
+    setRows(initialRows);
+  }, [initialRows]);
 
   // Deduplicate discovered options by their exact complete identifier (never by stripped domain!)
   const uniqueGsc = useMemo(() => {
@@ -204,6 +211,7 @@ export function ClientPlatformMappingTable({
         setStatusMsg(
           `Saved ${res.createdCount} new client(s) & updated ${res.updatedCount} existing client(s) · live synced ${res.syncedCount} property(ies).`
         );
+        router.refresh();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to save mappings");
       }
@@ -221,6 +229,7 @@ export function ClientPlatformMappingTable({
             res.errors.length > 0 ? ` Warnings: ${res.errors.join(" | ")}` : ""
           }`
         );
+        router.refresh();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to refresh properties");
       }
@@ -304,7 +313,7 @@ export function ClientPlatformMappingTable({
               + Add All {unmappedGsc.length} to Table
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+          <div className="flex flex-wrap gap-1.5 max-h-60 overflow-y-auto">
             {unmappedGsc.map((g) => (
               <button
                 key={g.siteUrl}
