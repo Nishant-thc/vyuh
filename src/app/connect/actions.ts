@@ -312,8 +312,8 @@ export async function syncSiteLiveSourceAction(
 }
 
 /**
- * Bulk-imports multiple discovered properties (GSC+GA4 or Bing) in one click,
- * auto-matching existing sites by hostname to prevent duplicates.
+ * Bulk-imports all selected properties (GSC+GA4 or Bing) as individual client/site records
+ * with NO hostname deduplication — every selected property is preserved intact.
  */
 export async function bulkImportPropertiesAction(
   items: Array<{
@@ -327,13 +327,6 @@ export async function bulkImportPropertiesAction(
   const user = await getCurrentUser();
   assertPermission(user, "manage_sources");
 
-  const existingSites = await prisma.site.findMany({
-    where: { client: { orgId: user.orgId } },
-    select: { id: true, hostname: true, gscProperty: true, ga4Property: true, bingProperty: true },
-  });
-  const byExactGsc = new Map(existingSites.map((s) => [s.gscProperty.toLowerCase(), s]));
-  const byHost = new Map(existingSites.map((s) => [normalizeHostname(s.hostname), s]));
-
   let createdCount = 0;
   let updatedCount = 0;
   const importedSites: Array<{
@@ -344,40 +337,16 @@ export async function bulkImportPropertiesAction(
   }> = [];
 
   for (const item of items) {
-    const host = normalizeHostname(item.hostname);
+    const host = normalizeHostname(item.hostname || item.gscProperty || item.bingProperty || "");
     if (!host) continue;
 
-    // Match by EXACT gscProperty when provided so https://www.mgmotor.co.in/ and https://mgmotor.co.in/
-    // NEVER overwrite each other! Only fall back to hostname match for Bing-only items.
-    const existing = item.gscProperty
-      ? byExactGsc.get(item.gscProperty.toLowerCase())
-      : byHost.get(host);
-    if (existing) {
-      const updated = await prisma.site.update({
-        where: { id: existing.id },
-        data: {
-          ...(item.gscProperty ? { gscProperty: item.gscProperty } : {}),
-          ...(item.ga4Property ? { ga4Property: item.ga4Property } : {}),
-          ...(item.bingProperty ? { bingProperty: item.bingProperty } : {}),
-        },
-      });
-      importedSites.push({
-        id: updated.id,
-        hostname: updated.hostname,
-        gscProperty: updated.gscProperty,
-        ga4Property: updated.ga4Property,
-      });
-      updatedCount += 1;
-      continue;
-    }
-
-    const slug = `${host.replace(/[^a-z0-9]+/g, "-")}-${crypto.randomBytes(2).toString("hex")}`;
+    const slug = `${host.replace(/[^a-z0-9]+/g, "-")}-${crypto.randomBytes(3).toString("hex")}`;
     const rawLogToken = `oplus_log_${crypto.randomBytes(20).toString("hex")}`;
 
     const client = await prisma.client.create({
       data: {
         orgId: user.orgId,
-        name: item.clientName?.trim() || deriveClientNameFromHostname(host),
+        name: item.clientName?.trim() || item.gscProperty || deriveClientNameFromHostname(host),
         slug,
         groupName: "Connected Accounts",
         brandedTermsJson: JSON.stringify([deriveBrandTermFromHostname(host)]),
@@ -391,13 +360,11 @@ export async function bulkImportPropertiesAction(
         hostname: host,
         gscProperty: item.gscProperty || `sc-domain:${host}`,
         ga4Property: item.ga4Property ?? null,
-        bingProperty: item.bingProperty ?? `https://${host}/`,
+        bingProperty: item.bingProperty ?? null,
         syncStatus: "HEALTHY",
         logIngestTokenHash: sha256Hex(rawLogToken),
       },
     });
-    byExactGsc.set(created.gscProperty.toLowerCase(), created);
-    byHost.set(host, created);
     importedSites.push({
       id: created.id,
       hostname: created.hostname,

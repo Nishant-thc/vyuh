@@ -66,38 +66,26 @@ export function ClientPlatformMappingTable({
     setRows(initialRows);
   }, [initialRows]);
 
-  // Deduplicate discovered options by their exact complete identifier (never by stripped domain!)
-  const uniqueGsc = useMemo(() => {
-    const map = new Map<string, DiscoveredGscProperty>();
-    for (const g of gscOptions) {
-      if (!map.has(g.siteUrl)) map.set(g.siteUrl, g);
-    }
-    return Array.from(map.values()).sort((a, b) => a.siteUrl.localeCompare(b.siteUrl));
-  }, [gscOptions]);
+  // Preserve EVERY discovered property across all connected accounts (zero deduplication)
+  const uniqueGsc = useMemo(
+    () => [...gscOptions].sort((a, b) => a.siteUrl.localeCompare(b.siteUrl)),
+    [gscOptions]
+  );
 
-  const uniqueGa4 = useMemo(() => {
-    const map = new Map<string, DiscoveredGa4Property>();
-    for (const p of ga4Options) {
-      if (!map.has(p.propertyId)) map.set(p.propertyId, p);
-    }
-    return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [ga4Options]);
+  const uniqueGa4 = useMemo(
+    () => [...ga4Options].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [ga4Options]
+  );
 
-  const uniqueBing = useMemo(() => {
-    const map = new Map<string, DiscoveredBingOption>();
-    for (const b of bingOptions) {
-      if (!map.has(b.url)) map.set(b.url, b);
-    }
-    return Array.from(map.values()).sort((a, b) => a.url.localeCompare(b.url));
-  }, [bingOptions]);
+  const uniqueBing = useMemo(
+    () => [...bingOptions].sort((a, b) => a.url.localeCompare(b.url)),
+    [bingOptions]
+  );
 
-  const uniqueCf = useMemo(() => {
-    const map = new Map<string, DiscoveredCloudflareZone>();
-    for (const z of cloudflareOptions) {
-      if (!map.has(z.zoneId)) map.set(z.zoneId, z);
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [cloudflareOptions]);
+  const uniqueCf = useMemo(
+    () => [...cloudflareOptions].sort((a, b) => a.name.localeCompare(b.name)),
+    [cloudflareOptions]
+  );
 
   // Identify discovered GSC properties not yet assigned to any client row
   const mappedGscSet = useMemo(
@@ -314,9 +302,9 @@ export function ClientPlatformMappingTable({
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5 max-h-60 overflow-y-auto">
-            {unmappedGsc.map((g) => (
+            {unmappedGsc.map((g, gi) => (
               <button
-                key={g.siteUrl}
+                key={`${g.accountEmail ?? "g"}-${g.siteUrl}-${gi}`}
                 type="button"
                 onClick={() => addRowForGsc(g.siteUrl)}
                 title={`Permission: ${g.permissionLevel}${g.accountEmail ? ` · Account: ${g.accountEmail}` : ""}`}
@@ -452,8 +440,8 @@ export function ClientPlatformMappingTable({
                             {row.gscProperty} (currently saved)
                           </option>
                         )}
-                        {uniqueGsc.map((g) => (
-                          <option key={g.siteUrl} value={g.siteUrl}>
+                        {uniqueGsc.map((g, gi) => (
+                          <option key={`${g.accountEmail ?? "g"}-${g.siteUrl}-${gi}`} value={g.siteUrl}>
                             {g.siteUrl}
                             {g.accountEmail ? ` · ${g.accountEmail}` : ""}
                             {g.permissionLevel ? ` [${g.permissionLevel.replace("site", "")}]` : ""}
@@ -477,8 +465,8 @@ export function ClientPlatformMappingTable({
                             {row.ga4Property} (currently saved)
                           </option>
                         )}
-                        {uniqueGa4.map((p) => (
-                          <option key={p.propertyId} value={p.propertyId}>
+                        {uniqueGa4.map((p, pi) => (
+                          <option key={`${p.accountEmail ?? "ga4"}-${p.propertyId}-${pi}`} value={p.propertyId}>
                             {p.accountName ? `${p.accountName} › ` : ""}
                             {p.displayName} ({p.propertyId})
                             {p.accountEmail ? ` · ${p.accountEmail}` : ""}
@@ -502,8 +490,8 @@ export function ClientPlatformMappingTable({
                             {row.bingProperty} (currently saved)
                           </option>
                         )}
-                        {uniqueBing.map((b) => (
-                          <option key={b.url} value={b.url}>
+                        {uniqueBing.map((b, bi) => (
+                          <option key={`${b.url}-${bi}`} value={b.url}>
                             {b.url} {b.isVerified ? "✓" : "(unverified)"}
                           </option>
                         ))}
@@ -520,8 +508,8 @@ export function ClientPlatformMappingTable({
                         className="w-full text-xs border border-slate-200 rounded-md px-2 py-1.5 bg-white text-slate-800 focus:outline-none focus:border-teal-500"
                       >
                         <option value="">— None / Client Invite —</option>
-                        {uniqueCf.map((z) => (
-                          <option key={z.zoneId} value={z.zoneId}>
+                        {uniqueCf.map((z, zi) => (
+                          <option key={`${z.zoneId}-${zi}`} value={z.zoneId}>
                             {z.name} ({z.zoneId.slice(0, 8)}…) · {z.status}
                           </option>
                         ))}
