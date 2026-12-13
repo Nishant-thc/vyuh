@@ -41,7 +41,7 @@ export function SiteSubNav({
     { key: "ai", label: "AI / LLM", href: `/sites/${siteId}/ai` },
     { key: "insights", label: "Insights (60)", href: `/sites/${siteId}/insights` },
     { key: "groups", label: "Tracked Silos", href: `/sites/${siteId}/groups` },
-    { key: "keywords", label: "Keywords & Positions", href: `/sites/${siteId}/keywords` },
+    { key: "keywords", label: "Keywords & Prompt", href: `/sites/${siteId}/keywords` },
     { key: "indexing", label: "Indexing", href: `/sites/${siteId}/indexing` },
     {
       key: "alerts",

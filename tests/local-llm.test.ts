@@ -13,6 +13,7 @@ describe("Local LLM Data-First & Source-Backed Analyst", () => {
       siteId: "site_nayara",
       question: "Summarize 28-day search performance and top decay risk.",
       days: 28,
+      ollamaUrl: "http://127.0.0.1:1", // deterministic test without waiting on local CPU inference
     });
     expect(res.answer).toContain("Nayara Energy");
     expect(res.citations.length).toBeGreaterThanOrEqual(4);

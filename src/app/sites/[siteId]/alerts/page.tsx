@@ -9,6 +9,8 @@ import {
 } from "@/lib/semantic/queries";
 import { updateAlertStatusAction } from "@/app/actions";
 import { SiteSubNav } from "@/components/SiteSubNav";
+import { InvestigateWithAiButton } from "@/components/InvestigateWithAiButton";
+import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
 import { formatDeltaPercent, formatNumber, formatRelativeTime } from "@/lib/utils";
 import {
   AlertTriangle,
@@ -32,6 +34,9 @@ export default async function SiteAlertsPage({
   let technical;
 
   try {
+    // Internally run multi-horizon 7d/28d/90d detection so any new early-warning alerts
+    // are persisted directly into the native Alerts feed (no separate Radar UI section).
+    await getMultiHorizonAnomalyRadar(user, siteId).catch(() => null);
     [overview, alertsData, decay, technical] = await Promise.all([
       getSiteOverview(user, siteId, { days: 28 }),
       getAlertsAndChanges(user, { siteId, limit: 30 }),
@@ -179,6 +184,13 @@ export default async function SiteAlertsPage({
                         {isIndexing ? "Open Indexing" : "Open Insights"}{" "}
                         <ArrowRight className="h-3 w-3" />
                       </Link>
+                      <InvestigateWithAiButton
+                        siteId={siteId}
+                        alertId={a.id}
+                        moduleContext="alerts"
+                        label="Investigate with AI"
+                        question={`Investigate this Radar alert: "${a.title}". Test hypotheses, check platform health, and explain the root cause.`}
+                      />
                       {canManage && a.status === "OPEN" && (
                         <>
                           <form

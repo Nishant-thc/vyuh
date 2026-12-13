@@ -2,28 +2,39 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getSiteHeader } from "@/lib/semantic/queries";
 import { getSiteAll12Insights } from "@/lib/semantic/insights";
-import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
+import { detectAndPersistSiteOpportunities } from "@/lib/semantic/opportunity-engine";
+import { getCrossSourceAiVisibility } from "@/lib/semantic/ai-visibility-v2";
+import { getAgencyIntelligence } from "@/lib/semantic/agency-intelligence";
 import { SiteSubNav } from "@/components/SiteSubNav";
-import { Insights12Grid } from "@/components/Insights12Grid";
-import { MultiHorizonAnomalyRadar } from "@/components/insights/MultiHorizonAnomalyRadar";
+import { VyuhInsightsHub } from "@/components/insights/VyuhInsightsHub";
 
 export default async function SiteInsightsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ siteId: string }>;
+  searchParams: Promise<{ days?: string }>;
 }) {
   const { siteId } = await params;
+  const sp = await searchParams;
+  const days = Math.min(365, Math.max(7, Number(sp.days ?? "28") || 28));
   const user = await getCurrentUser();
 
   let header;
-  let insights;
-  let radar;
+  let insights12;
+  let opportunities;
+  let aiVisibility;
+  let agency;
+
   try {
-    [header, insights, radar] = await Promise.all([
-      getSiteHeader(user, siteId),
-      getSiteAll12Insights(user, siteId),
-      getMultiHorizonAnomalyRadar(user, siteId),
-    ]);
+    [header, insights12, opportunities, aiVisibility, agency] =
+      await Promise.all([
+        getSiteHeader(user, siteId),
+        getSiteAll12Insights(user, siteId),
+        detectAndPersistSiteOpportunities(user, siteId, days),
+        getCrossSourceAiVisibility(user, siteId, days),
+        getAgencyIntelligence(user, days),
+      ]);
   } catch {
     notFound();
   }
@@ -41,18 +52,22 @@ export default async function SiteInsightsPage({
 
       <div>
         <h1 className="text-xl font-semibold text-slate-900">
-          SEO Insights &amp; Anomaly Radar — {header.clientName}
+          Insights — {header.clientName}
         </h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Automatically scans 7-day, 28-day, and 90-day windows across GSC, GA4, Bing, and
-          live Google Search signals to surface early warnings, positive momentum, and
-          low-hanging opportunities.
+          Filter positive or negative opportunities below. Click any card to view the visual trend, full data breakdown, and AI Root Cause Analysis.
         </p>
       </div>
 
-      <MultiHorizonAnomalyRadar data={radar} />
-
-      <Insights12Grid data={insights} />
+      <VyuhInsightsHub
+        siteId={siteId}
+        clientName={header.clientName}
+        hostname={header.hostname}
+        insights12={insights12}
+        opportunities={opportunities}
+        aiVisibility={aiVisibility}
+        agency={agency}
+      />
     </div>
   );
 }

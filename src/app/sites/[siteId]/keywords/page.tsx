@@ -1,8 +1,10 @@
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getKeywordIntelligence, getSiteOverview } from "@/lib/semantic/queries";
+import { getSiteQueryClassifications } from "@/lib/semantic/query-classifier";
+import { getSitePromptLibrary } from "@/lib/semantic/prompt-library";
 import { SiteSubNav } from "@/components/SiteSubNav";
-import { KeywordFilterTable } from "@/components/KeywordFilterTable";
+import { KeywordsAndPromptWorkspace } from "@/components/keywords/KeywordsAndPromptWorkspace";
 import { formatPosition } from "@/lib/utils";
 
 export default async function SiteKeywordsPage({
@@ -15,10 +17,14 @@ export default async function SiteKeywordsPage({
 
   let overview;
   let keywords;
+  let queryTags;
+  let promptLibrary;
   try {
-    [overview, keywords] = await Promise.all([
+    [overview, keywords, queryTags, promptLibrary] = await Promise.all([
       getSiteOverview(user, siteId, { days: 28 }),
-      getKeywordIntelligence(user, siteId, { days: 28, limit: 50 }),
+      getKeywordIntelligence(user, siteId, { days: 28, limit: 100 }),
+      getSiteQueryClassifications(user, siteId, 28),
+      getSitePromptLibrary(user, siteId),
     ]);
   } catch {
     notFound();
@@ -58,7 +64,7 @@ export default async function SiteKeywordsPage({
             <div className="text-2xl font-semibold tabular-nums text-teal-700">
               {formatPosition(overview.current.weightedPosition)}
             </div>
-            <div className="text-xs text-slate-500">GSC wtd. pos</div>
+            <div className="text-xs text-slate-500">Average position</div>
           </div>
           <div>
             <div className="text-2xl font-semibold tabular-nums text-emerald-700">
@@ -76,26 +82,10 @@ export default async function SiteKeywordsPage({
             <span>{keywords.dateRange}</span>
           </div>
           <div className="h-4 w-full rounded-lg overflow-hidden flex bg-slate-100">
-            <div
-              className="bg-emerald-500"
-              style={{ width: `${(top3 / total) * 100}%` }}
-              title={`Top 3: ${top3}`}
-            />
-            <div
-              className="bg-teal-500"
-              style={{ width: `${(p4to10 / total) * 100}%` }}
-              title={`4-10: ${p4to10}`}
-            />
-            <div
-              className="bg-amber-400"
-              style={{ width: `${(p11to20 / total) * 100}%` }}
-              title={`11-20: ${p11to20}`}
-            />
-            <div
-              className="bg-slate-400"
-              style={{ width: `${(p21 / total) * 100}%` }}
-              title={`21+: ${p21}`}
-            />
+            <div className="bg-emerald-500" style={{ width: `${(top3 / total) * 100}%` }} />
+            <div className="bg-teal-500" style={{ width: `${(p4to10 / total) * 100}%` }} />
+            <div className="bg-amber-400" style={{ width: `${(p11to20 / total) * 100}%` }} />
+            <div className="bg-slate-400" style={{ width: `${(p21 / total) * 100}%` }} />
           </div>
           <div className="flex flex-wrap gap-4 text-[11px] text-slate-600">
             <span>
@@ -118,8 +108,12 @@ export default async function SiteKeywordsPage({
         </div>
       </div>
 
-      {/* Composable 5-Condition Filtered Keywords Table */}
-      <KeywordFilterTable rows={keywords.rows} />
+      <KeywordsAndPromptWorkspace
+        siteId={siteId}
+        keywordRows={keywords.rows}
+        queryTags={queryTags}
+        promptLibrary={promptLibrary}
+      />
     </div>
   );
 }

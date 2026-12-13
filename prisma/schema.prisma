@@ -177,9 +177,20 @@ model Site {
   crawlerLogs    CrawlerLogSummary[]
   crawlerUrls    CrawlerUrlStat[]
   cruxFacts      CruxMetricFact[]
-  alertRules     AlertRule[]
-  reports        ClientReport[]
-  trackedGroups  TrackedGroup[]
+  alertRules              AlertRule[]
+  reports                 ClientReport[]
+  trackedGroups           TrackedGroup[]
+  queryClassifications    QueryClassification[]
+  queryPageFacts          GscQueryPageFact[]
+  ga4LandingPageChannels  Ga4LandingPageChannelFact[]
+  gscGenerativeAiDaily    GscGenerativeAiDailyFact[]
+  bingAiImportBatches     BingAiImportBatch[]
+  bingAiCitationDaily     BingAiCitationDailyFact[]
+  bingAiGroundingQueries  BingAiGroundingQueryFact[]
+  bingAiPageCitations     BingAiPageCitationFact[]
+  crawlerUrlDailyFacts    CrawlerUrlDailyFact[]
+  promptLibraryItems      AiPromptLibraryItem[]
+  opportunities           Opportunity[]
 
   @@index([clientId])
 }
@@ -721,4 +732,275 @@ model TrackedGroup {
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
   @@index([siteId, groupType])
+}
+
+// ============================================================================
+// VYUH INTELLIGENCE LAYER — 22-DIM QUERY TAGGING, OPPORTUNITIES, PROMPT LIBRARY
+// & STRICT 3-LAYER AI VISIBILITY (CLOUDFLARE | GSC GEN-AI / BING AI | GA4)
+// ============================================================================
+
+model QueryClassification {
+  id                   String   @id @default(cuid())
+  siteId               String
+  query                String
+  normalizedQuery      String
+  brandClassification  String   @default("Non-branded") // Branded | Non-branded | Competitor Branded | Brand + Product | Brand + Category | Brand + Pricing | Brand + Review | Brand + Comparison | Brand + Alternative | Brand + Support | Brand + Location | Unknown
+  competitorName       String?
+  primaryIntent        String   @default("Unclassified") // Informational | Navigational | Commercial Investigation | Comparison | Transactional | Local | Support | Troubleshooting | Unclassified
+  secondaryIntentsJson String   @default("[]")
+  funnelStage          String   @default("Unknown") // Awareness | Consideration | Evaluation | Validation | Conversion | Post-purchase | Retention | Unknown
+  queryArchetypesJson  String   @default("[]") // ["Comparison", "Best-of", "Pricing", "Location", "How-to", ...]
+  topicCategory        String   @default("Other") // Hierarchical e.g. "Ecommerce > SEO > Agency"
+  audiencePersona      String   @default("Unknown")
+  businessRelevance    String   @default("Unknown") // Direct Revenue | Lead Generation | Product Discovery | Service Discovery | Category Authority | Competitive Acquisition | Peripheral | Unknown
+  commercialPriority   String   @default("Medium") // Very High | High | Medium | Low | Unqualified
+  geoIntent            String   @default("Global") // Global | Country | State | City | Near Me | Local Service Area | Location Unknown
+  geoEntity            String?  // Extracted city/country/region e.g. "Mumbai", "USA", "London"
+  problemJourney       String   @default("Solution Discovery")
+  querySpecificity     String   @default("Category Specific") // Broad | Category Specific | Product Specific | Brand Specific | Long-tail | Question-based
+  modifiersJson        String   @default("[]") // ["Best", "2026", "Pricing", "Comparison", ...]
+  recommendedFormat    String   @default("Blog Article") // Comparison Article | Landing Page | Service Page | How-to Guide | Pricing Page | ...
+  lifecycleStage       String   @default("Stable") // New | Emerging | Growing | Stable | Declining | Recovering | Insufficient Data
+  confidence           Float    @default(0.8)
+  classificationMethod String   @default("RULE") // RULE | CONTEXTUAL | MANUAL
+  evidence             String   @default("")
+  ruleVersion          String   @default("v1.0")
+  manuallyVerified     Boolean  @default(false)
+  overriddenByUserId   String?
+  updatedAt            DateTime @updatedAt
+  createdAt            DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, normalizedQuery])
+  @@index([siteId, brandClassification])
+  @@index([siteId, primaryIntent])
+  @@index([siteId, funnelStage])
+  @@index([siteId, commercialPriority])
+}
+
+model GscQueryPageFact {
+  id            String  @id @default(cuid())
+  siteId        String
+  date          String // YYYY-MM-DD
+  query         String
+  pageUrl       String
+  searchType    String  @default("WEB")
+  country       String?
+  device        String?
+  clicks        Int
+  impressions   Int
+  positionSum   Float
+  isProvisional Boolean @default(false)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, query, pageUrl, searchType])
+  @@index([siteId, date])
+  @@index([siteId, query])
+  @@index([siteId, pageUrl])
+}
+
+model Ga4LandingPageChannelFact {
+  id              String @id @default(cuid())
+  siteId          String
+  date            String // YYYY-MM-DD
+  landingPage     String
+  channel         String
+  sourceMedium    String
+  device          String @default("ALL")
+  country         String @default("ALL")
+  sessions        Int
+  engagedSessions Int    @default(0)
+  keyEvents       Int    @default(0)
+  purchases       Int    @default(0)
+  revenue         Float  @default(0)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, landingPage, sourceMedium, device])
+  @@index([siteId, date])
+  @@index([siteId, landingPage])
+}
+
+model GscGenerativeAiDailyFact {
+  id                 String   @id @default(cuid())
+  siteId             String
+  date               String // YYYY-MM-DD
+  pageUrl            String   @default("ALL")
+  country            String   @default("ALL")
+  device             String   @default("ALL")
+  searchType         String   @default("WEB")
+  clicks             Int
+  impressions        Int
+  ctr                Float
+  sourceConnectionId String?
+  syncMetadataJson   String   @default("{}")
+  syncedAt           DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, pageUrl, country, device])
+  @@index([siteId, date])
+}
+
+model BingAiImportBatch {
+  id               String   @id @default(cuid())
+  siteId           String
+  uploadedByUserId String?
+  originalFilename String
+  fileHash         String
+  dateStart        String?
+  dateEnd          String?
+  rowCount         Int      @default(0)
+  errorCount       Int      @default(0)
+  status           String   @default("IMPORTED") // IMPORTED | PARTIAL | FAILED | REPLACED
+  mappingVersion   String   @default("v1")
+  isSampledNote    String   @default("Bing AI Performance data is sampled and aggregated.")
+  importedAt       DateTime @default(now())
+
+  site             Site                       @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  dailyCitations   BingAiCitationDailyFact[]
+  groundingQueries BingAiGroundingQueryFact[]
+  pageCitations    BingAiPageCitationFact[]
+
+  @@unique([siteId, fileHash])
+  @@index([siteId, importedAt])
+}
+
+model BingAiCitationDailyFact {
+  id                 String @id @default(cuid())
+  siteId             String
+  importBatchId      String
+  date               String // YYYY-MM-DD
+  citationCount      Int    @default(0)
+  citedPagesCount    Int    @default(0)
+  averageCitedPages  Float  @default(0)
+
+  site  Site              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  batch BingAiImportBatch @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, importBatchId])
+  @@index([siteId, date])
+}
+
+model BingAiGroundingQueryFact {
+  id             String  @id @default(cuid())
+  siteId         String
+  importBatchId  String
+  dateRange      String
+  groundingQuery String
+  citationCount  Int     @default(0)
+  intent         String?
+  topic          String?
+  citationShare  Float?
+  mappedPageUrl  String?
+
+  site  Site              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  batch BingAiImportBatch @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, citationCount])
+}
+
+model BingAiPageCitationFact {
+  id            String @id @default(cuid())
+  siteId        String
+  importBatchId String
+  pageUrl       String
+  dateRange     String
+  citationCount Int    @default(0)
+
+  site  Site              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  batch BingAiImportBatch @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, citationCount])
+}
+
+model CrawlerUrlDailyFact {
+  id                 String   @id @default(cuid())
+  siteId             String
+  date               String // YYYY-MM-DD
+  url                String
+  botProvider        String   // OpenAI | Anthropic | Perplexity | Google | Microsoft | Other
+  botName            String   // GPTBot | OAI-SearchBot | ChatGPT-User | ClaudeBot | Claude-SearchBot | Claude-User | PerplexityBot | Perplexity-User | Googlebot | Bingbot
+  botPurpose         String   // AI_TRAINING | AI_SEARCH_DISCOVERY | AI_USER_RETRIEVAL | SEARCH_CRAWLER | OTHER_BOT | UNKNOWN
+  verificationStatus String   @default("VERIFICATION_UNAVAILABLE") // VERIFIED | UNVERIFIED | UNKNOWN | VERIFICATION_UNAVAILABLE
+  totalRequests      Int      @default(0)
+  status2xx          Int      @default(0)
+  status3xx          Int      @default(0)
+  status4xx          Int      @default(0)
+  status5xx          Int      @default(0)
+  lastObservedAt     DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, url, botName])
+  @@index([siteId, date])
+  @@index([siteId, botPurpose])
+}
+
+model AiPromptLibraryItem {
+  id                          String   @id @default(cuid())
+  siteId                      String
+  promptText                  String
+  sourceQueriesJson           String   @default("[]") // Traceable original GSC/Bing queries
+  sourceOfDiscovery           String   @default("GSC_QUERY") // GSC_QUERY | BUSINESS_CONTEXT | BING_GROUNDING_SUGGESTION | MANUAL
+  brandClassification         String   @default("Non-branded")
+  competitorAssociated        Boolean  @default(false)
+  primaryIntent               String   @default("Informational")
+  funnelStage                 String   @default("Awareness")
+  queryArchetype              String   @default("Questions")
+  topic                       String   @default("General")
+  country                     String?
+  totalImpressions            Int      @default(0)
+  totalClicks                 Int      @default(0)
+  avgPosition                 Float    @default(0)
+  mappedUrl                   String?
+  suggestedGroundingQuery     String?  // Clearly labeled suggested association, NOT citation proof
+  confidence                  Float    @default(0.8)
+  status                      String   @default("SUGGESTED") // SUGGESTED | NEEDS_REVIEW | APPROVED | MAPPED | CONTENT_GAP | IN_PROGRESS | COVERED | DISMISSED
+  assignedToUserId            String?
+  notes                       String?
+  dismissReason               String?
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, promptText])
+  @@index([siteId, primaryIntent])
+  @@index([siteId, status])
+}
+
+model Opportunity {
+  id                     String    @id @default(cuid())
+  siteId                 String
+  dedupeKey              String
+  title                  String
+  bucket                 String    // IMMEDIATE_ATTENTION | QUICK_WINS | GROWTH | BUSINESS | RECENTLY_IMPROVED
+  opportunityType        String    // LOW_CTR | STRIKING_DISTANCE | HIGH_CONV_LOW_VIS | EMERGING_QUERY | CONTENT_RECOVERY | TECHNICAL_RISK | COMMERCIAL_GAP | CANNIBALIZATION | AI_VISIBILITY | GROWTH_WIN | CROSS_SOURCE
+  priorityScore          Int       @default(50) // 0–100 transparent weighted score
+  scoreBreakdownJson     String    @default("{}") // { businessImpact, magnitude, confidence, urgency, strategicRelevance, effortAdjustment }
+  severity               String    @default("MEDIUM") // CRITICAL | HIGH | MEDIUM | LOW
+  effort                 String    @default("MEDIUM") // LOW | MEDIUM | HIGH
+  confidence             String    @default("MEDIUM") // HIGH | MEDIUM | LOW
+  contextJson            String    @default("{}") // { intent, brandClassification, topic, pageType, timeframe }
+  evidenceJson           String    @default("{}") // { metrics, affectedQueries, affectedUrls, dateRange, comparisonRange, sources }
+  explanation            String
+  recommendedActionsJson String    @default("[]")
+  potentialImpact        String
+  verificationPlan       String    @default("Review Clicks, Impressions, CTR & Position after 14/28/56 days.")
+  status                 String    @default("DETECTED") // DETECTED | REVIEWED | ACCEPTED | ASSIGNED | IN_PROGRESS | IMPLEMENTED | VALIDATED | DISMISSED
+  assignedToUserId       String?
+  dueDate                String?
+  notes                  String?
+  dismissReason          String?
+  detectedAt             DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, dedupeKey])
+  @@index([siteId, bucket, priorityScore])
+  @@index([siteId, status])
 }

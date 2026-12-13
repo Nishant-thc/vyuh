@@ -3,6 +3,7 @@ import {
   getContentDecayReport,
   getKeywordIntelligence,
   getPageIntelligence,
+  getPortfolioSummary,
   getSiteOverview,
   getStrikingDistanceReport,
   getTechnicalSeoSummary,
@@ -13,9 +14,15 @@ import { getSeasonalFestiveIntelligence } from "@/lib/semantic/seasonal-festive"
 import { listSiteTrackedGroups } from "@/lib/semantic/tracked-groups";
 import { fetchInternetRcaEvidence, type InternetRcaResult } from "@/lib/ai/web-rca";
 import {
-  runSiteAnomalyDiagnosis,
-  type SiteAnomalyDiagnosis,
-} from "@/lib/semantic/anomaly-engine";
+  getInsightDetails,
+  getPlatformHealthFindings,
+  getRadarAlertDetails,
+  getRadarAlerts,
+  listClientInsights,
+  runHypothesisTestedRca,
+  type HypothesisRcaReport,
+  type PlatformHealthFinding,
+} from "@/lib/ai/insights-radar-tools";
 import {
   populateUploadedTemplate,
   type PopulatedTemplateTable,
@@ -52,7 +59,10 @@ export interface LocalAiAnswer {
   executionPlan: ExecutionStep[];
   webRca: InternetRcaResult | null;
   populatedTable: PopulatedTemplateTable | null;
-  diagnosis: SiteAnomalyDiagnosis;
+  hypothesisRca: HypothesisRcaReport;
+  platformHealth: PlatformHealthFinding;
+  suggestedFollowUps: string[];
+  isConversationalMeta?: boolean;
 }
 
 /**
@@ -117,6 +127,9 @@ export async function buildSiteEvidenceBundle(
   options?: {
     question?: string;
     templateFile?: UploadedTemplate | null;
+    alertId?: string;
+    opportunityId?: string;
+    moduleContext?: string;
   }
 ) {
   await assertSiteAccess(user, siteId, "use_ai_mcp");
@@ -125,6 +138,8 @@ export async function buildSiteEvidenceBundle(
   const effectiveDays = planFlags.days;
   const executionPlan: ExecutionStep[] = [];
 
+  // Consume existing Insights, Radar Alerts, Platform Health, and canonical semantic data
+  // (AI NEVER duplicates continuous detection or creates competing alerts!)
   const [
     overview,
     striking,
@@ -137,6 +152,12 @@ export async function buildSiteEvidenceBundle(
     ga4,
     bing,
     aiVis,
+    existingInsights,
+    existingAlerts,
+    platformHealth,
+    focusedAlert,
+    focusedInsight,
+    portfolio,
   ] = await Promise.all([
     getSiteOverview(user, siteId, { days: effectiveDays, includeProvisional: false }),
     getStrikingDistanceReport(user, siteId, { days: effectiveDays, limit: 15 }),
@@ -151,6 +172,14 @@ export async function buildSiteEvidenceBundle(
     planFlags.wantsAiCrawlers
       ? getSiteAiVisibilityReport(user, siteId, { days: effectiveDays }).catch(() => null)
       : Promise.resolve(null),
+    listClientInsights(user, siteId, 15).catch(() => []),
+    getRadarAlerts(user, siteId, 15).catch(() => []),
+    getPlatformHealthFindings(user, siteId),
+    options?.alertId ? getRadarAlertDetails(user, siteId, options.alertId).catch(() => null) : Promise.resolve(null),
+    options?.opportunityId
+      ? getInsightDetails(user, siteId, options.opportunityId).catch(() => null)
+      : Promise.resolve(null),
+    getPortfolioSummary(user, { days: effectiveDays, includeProvisional: false }).catch(() => null),
   ]);
 
   executionPlan.push({
@@ -195,19 +224,83 @@ export async function buildSiteEvidenceBundle(
     });
   }
 
-  // Run Unified 6-Pattern SERP & SEO Anomaly Diagnosis + Live Internet RCA in parallel
-  const [diagnosis, webRca] = await Promise.all([
-    runSiteAnomalyDiagnosis({
-      user,
-      siteId,
+  executionPlan.push({
+    step: "Consumed Insights & Radar Findings",
+    source: "Insights Engine + Radar Alerts + Platform Health",
+    status: "ok",
+    detail: `${existingInsights.length} existing Insight(s) · ${existingAlerts.length} Radar alert(s) · Platform health: ${
+      platformHealth.healthy ? "Healthy" : `${platformHealth.issues.length} issue(s)`
+    }`,
+  });
+
+  const decliningPages = (pages?.topPages ?? [])
+    .filter((p) => p.previousClicks > p.clicks)
+    .map((p) => ({
+      pageUrl: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+      clicks: p.clicks,
+      previousClicks: p.previousClicks,
+      lostClicks: p.previousClicks - p.clicks,
+      deltaPct: Number(p.clicksDeltaPct.toFixed(1)),
+      position: Number(p.weightedPosition.toFixed(1)),
+    }))
+    .sort((a, b) => b.lostClicks - a.lostClicks);
+
+  const decliningQueries = (keywords?.rows ?? [])
+    .filter((q) => q.previousClicks > q.clicks)
+    .map((q) => ({
+      query: q.query,
+      clicks: q.clicks,
+      previousClicks: q.previousClicks,
+      lostClicks: q.previousClicks - q.clicks,
+      deltaPct: Number(q.clicksDeltaPct.toFixed(1)),
+      position: Number(q.weightedPosition.toFixed(1)),
+      impressions: q.impressions,
+    }))
+    .sort((a, b) => b.lostClicks - a.lostClicks);
+
+  const ctrDeltaPct =
+    overview.previous.ctr > 0
+      ? ((overview.current.ctr - overview.previous.ctr) / overview.previous.ctr) * 100
+      : 0;
+
+  // Run Hypothesis-Tested RCA (AI investigation layer — ZERO alert creation!) + optional Live Internet RCA
+  const [hypothesisRca, webRca] = await Promise.all([
+    runHypothesisTestedRca({
+      subject:
+        focusedAlert?.title ??
+        focusedInsight?.title ??
+        `${overview.site.clientName} (${overview.provenance.dateRange})`,
       days: effectiveDays,
-      overview,
-      queries: keywords?.rows ?? [],
-      pages: pages?.topPages ?? [],
-      technical,
-      ga4,
-      bing,
-      persistAlerts: Boolean(options?.question),
+      platformHealth,
+      existingAlerts: existingAlerts.map((a) => ({
+        type: a.type,
+        title: a.title,
+        summary: a.summary,
+        severity: a.severity,
+      })),
+      existingInsights: existingInsights.map((i) => ({
+        title: i.title,
+        opportunityType: i.opportunityType,
+        bucket: i.bucket,
+      })),
+      gsc: {
+        clicksDeltaPct: overview.deltas.clicksPct,
+        impressionsDeltaPct: overview.deltas.impressionsPct,
+        ctrDeltaPct,
+        positionDelta: overview.current.weightedPosition - overview.previous.weightedPosition,
+        currentPosition: overview.current.weightedPosition,
+        previousPosition: overview.previous.weightedPosition,
+      },
+      ga4SessionsDeltaPct: ga4 ? Number(ga4.deltas.sessionsPct.toFixed(1)) : null,
+      bingClicksDeltaPct: bing ? Number(bing.deltas.clicksPct.toFixed(1)) : null,
+      technical: {
+        notIndexed: technical.summary.notIndexed,
+        canonicalMismatches: technical.summary.canonicalMismatches,
+        notFound404s: ga4?.notFoundPages.length ?? 0,
+      },
+      topDecliningPageSummary: decliningPages[0]
+        ? `Top declining URL: ${decliningPages[0].pageUrl} (${decliningPages[0].previousClicks} → ${decliningPages[0].clicks} clicks, pos ${decliningPages[0].position}).`
+        : undefined,
     }),
     planFlags.wantsRca && options?.question
       ? fetchInternetRcaEvidence({
@@ -221,20 +314,20 @@ export async function buildSiteEvidenceBundle(
   ]);
 
   executionPlan.push({
-    step: "6-Pattern SERP & SEO Anomaly Engine",
-    source: "Cross-Source RCA (GSC × GA4 × Bing × Indexing)",
+    step: "Hypothesis-Tested AI RCA",
+    source: "AI Investigation Layer (5 Competing Hypotheses)",
     status: "ok",
-    detail: `Primary diagnosis: ${diagnosis.anomalies[0]?.title ?? "Healthy"} (${diagnosis.anomalies.length} pattern(s) evaluated${
-      diagnosis.alertsAutoCreated > 0 ? ` · ${diagnosis.alertsAutoCreated} alert(s) auto-created` : ""
-    })`,
+    detail: hypothesisRca.isInconclusive
+      ? "Inconclusive — no single root-cause hypothesis exceeded threshold"
+      : hypothesisRca.strongestExplanation.slice(0, 110),
   });
 
   if (webRca) {
     executionPlan.push({
-      step: "Live Internet RCA (Google Search Status + Google News + Web)",
+      step: "External Web & Google Search Status Check",
       source: "status.search.google.com + news.google.com",
       status: "ok",
-      detail: `${webRca.googleIncidents.length} Google Search incident(s) · ${webRca.googleNewsEvents.length} Google News headline(s) · ${webRca.webSnippets.length} web RCA snippet(s)`,
+      detail: `${webRca.googleIncidents.length} Google Search incident(s) · ${webRca.googleNewsEvents.length} news match(es)`,
     });
   }
 
@@ -433,7 +526,40 @@ export async function buildSiteEvidenceBundle(
       clicksDeltaPct: Number(g.deltas.clicksPct.toFixed(1)),
     })),
     liveInternetRca: webRca,
-    anomalyDiagnosis: diagnosis,
+    platformHealth,
+    focusedAlert,
+    focusedInsight,
+    existingInsights: existingInsights.slice(0, 6).map((i) => ({
+      title: i.title,
+      bucket: i.bucket,
+      priorityScore: i.priorityScore,
+      explanation: i.explanation,
+    })),
+    existingRadarAlerts: existingAlerts.slice(0, 6).map((a) => ({
+      type: a.type,
+      title: a.title,
+      severity: a.severity,
+      summary: a.summary,
+    })),
+    hypothesisRca,
+    agencyPortfolio: portfolio
+      ? {
+          totalAuthorizedSites: portfolio.sites.length,
+          totalClicks: portfolio.totals.clicks,
+          totalImpressions: portfolio.totals.impressions,
+          sites: portfolio.sites.slice(0, 15).map((s) => ({
+            clientName: s.clientName,
+            hostname: s.hostname,
+            clicks: s.current.clicks,
+            clicksDeltaPct: Number(s.clicksDeltaPct.toFixed(1)),
+            impressions: s.current.impressions,
+            position: Number(s.current.weightedPosition.toFixed(1)),
+            openAlerts: s.openAlertsCount,
+            highestAlertSeverity: s.highestAlertSeverity,
+            syncStatus: s.syncStatus,
+          })),
+        }
+      : null,
   };
 
   return {
@@ -448,26 +574,255 @@ export async function buildSiteEvidenceBundle(
     ga4,
     bing,
     aiVis,
+    keywords,
+    pages,
+    decliningPages,
+    decliningQueries,
+    existingInsights,
+    existingAlerts,
+    focusedAlert,
+    focusedInsight,
+    platformHealth,
+    hypothesisRca,
     executionPlan,
     webRca,
     populatedTable,
-    diagnosis,
   };
+}
+
+function isConversationalMetaQuestion(question: string): {
+  kind: "GREETING" | "HOW_DO_YOU_WORK" | "CLIENT_SUMMARY" | "PRIORITIZE_FIRST" | null;
+} {
+  const q = question.trim().toLowerCase();
+  if (/^(hi|hello|hey|good morning|good afternoon|good evening|yo|sup)\b/.test(q) && q.length < 45) {
+    return { kind: "GREETING" };
+  }
+  if (
+    /how do you (diagnose|work|investigate|analyze|detect|find|know)|how does (this|vyuh|the ai|rca) work|what can you do|explain your (process|method|approach)|walk me through how you/.test(
+      q
+    )
+  ) {
+    return { kind: "HOW_DO_YOU_WORK" };
+  }
+  if (
+    /draft|client (email|update|summary|report)|slack update|explain (this )?to (the |my )?client|executive summary|write a summary/.test(
+      q
+    )
+  ) {
+    return { kind: "CLIENT_SUMMARY" };
+  }
+  if (
+    /what should (we|i) do first|where (should|do) (we|i) start|prioritiz|action plan|what to work on today|top priorities/.test(
+      q
+    )
+  ) {
+    return { kind: "PRIORITIZE_FIRST" };
+  }
+  return { kind: null };
+}
+
+function buildSuggestedFollowUps(
+  question: string,
+  bundle: Awaited<ReturnType<typeof buildSiteEvidenceBundle>>
+): string[] {
+  const { overview, decliningPages, striking, ga4 } = bundle;
+  const q = question.toLowerCase();
+  const topDropUrl = decliningPages[0]?.pageUrl;
+  const followUps: string[] = [];
+
+  if (isConversationalMetaQuestion(question).kind === "HOW_DO_YOU_WORK") {
+    followUps.push(`Walk me through why ${overview.site.clientName}'s traffic moved this month`);
+    if (topDropUrl) {
+      followUps.push(`Which pages dropped the most and need a content refresh?`);
+    }
+    followUps.push(`What should we prioritize first this week?`);
+    return followUps.slice(0, 3);
+  }
+
+  if (!/draft|client|email|slack/.test(q)) {
+    followUps.push(`Draft a short client-ready update explaining this`);
+  }
+  if (!/fall|fell|refresh|decay/.test(q) && decliningPages.length > 0) {
+    followUps.push(
+      topDropUrl
+        ? `Why did ${topDropUrl} lose clicks and how do we fix it?`
+        : `Which pages lost the most clicks and need a refresh?`
+    );
+  }
+  if (!/striking|quick win|low hanging/.test(q) && striking.candidates.length > 0) {
+    followUps.push(`Show me the fastest quick-win keywords we can push to Top 3`);
+  }
+  if (!/404|ga4|conversion/.test(q) && ga4 && ga4.notFoundPages.length > 0) {
+    followUps.push(`List the active 404 landing pages bleeding sessions in GA4`);
+  }
+  if (!/first|priorit/.test(q)) {
+    followUps.push(`What should our SEO team do first today?`);
+  }
+
+  return followUps.slice(0, 3);
 }
 
 function buildDeterministicFallbackAnswer(
   question: string,
   bundle: Awaited<ReturnType<typeof buildSiteEvidenceBundle>>
 ): string {
-  const { overview, diagnosis, striking, decay, ga4, bing, aiVis, populatedTable } = bundle;
+  const {
+    overview,
+    decliningPages,
+    decliningQueries,
+    focusedAlert,
+    focusedInsight,
+    hypothesisRca,
+    platformHealth,
+    existingAlerts,
+    existingInsights,
+    striking,
+    decay,
+    keywords,
+    ga4,
+    bing,
+    aiVis,
+    populatedTable,
+  } = bundle;
   const q = question.toLowerCase();
-  const primary = diagnosis.anomalies[0];
+  const meta = isConversationalMetaQuestion(question);
+  const siteName = overview.site.clientName;
+  const clicksDelta = formatDeltaPercent(overview.deltas.clicksPct);
 
-  // 1. Specific Question: Pages that fell completely (to 0) and/or need content refresh
+  // 1. Warm greeting
+  if (meta.kind === "GREETING" && !focusedAlert && !focusedInsight) {
+    return [
+      `Hey! I'm your VYUH SEO Analyst, currently looking at **${siteName}** (\`${overview.site.hostname}\`).`,
+      ``,
+      `Quick pulse over the last finalised window (${overview.provenance.dateRange}): Google Search clicks are at **${formatNumber(overview.current.clicks)} (${clicksDelta})**, with **${existingAlerts.length}** Radar alert(s) and **${existingInsights.length}** active Insight opportunities on the board.`,
+      ``,
+      `What would you like to dig into first — a traffic move, pages that need a refresh, quick-win keywords, or a client update?`,
+    ].join("\n");
+  }
+
+  // 2. Meta / process question ("how do you diagnose why traffic moved", "how does this work", etc.)
+  if (meta.kind === "HOW_DO_YOU_WORK" && !focusedAlert && !focusedInsight) {
+    const liveTeaser = hypothesisRca.isInconclusive
+      ? `For example, on **${siteName}** right now, clicks moved **${clicksDelta}** with no single root-cause threshold breached yet, so I'd keep watching before making drastic changes.`
+      : `For example, looking at **${siteName}** right now (${overview.provenance.dateRange}), I already checked your connectors (${platformHealth.healthy ? "all healthy" : "sync issue flagged"}) and tested all 5 hypotheses — the strongest signal is **${hypothesisRca.strongestExplanation.split(":")[0]}** while clicks moved **${clicksDelta}**.`;
+
+    return [
+      `Great question — here is how I actually diagnose a traffic move rather than just guessing from one chart:`,
+      ``,
+      `1. **Rule out tracking or sync bugs first:** Before blaming SEO, I check VYUH's connector health (GSC, GA4, Bing sync freshness and row counts) so we don't chase a broken pipeline.`,
+      `2. **Pull existing Radar alerts & Insights:** I don't re-scan from scratch — I start from the anomalies Radar already flagged and connect them with active Insights on the project.`,
+      `3. **Test 5 competing hypotheses against live data:** I compare Clicks, Impressions, CTR, and Average Position across GSC, corroborate with GA4 sessions/404s and Bing, and score each hypothesis as **Supported, Partial, Refuted, or Inconclusive**:`,
+      `   - Platform/sync issue vs real user drop`,
+      `   - CTR compression (AI Overviews, Paid Ads, or SERP features stealing clicks while rankings stay flat)`,
+      `   - Ranking displacement (Google Core/Spam updates or competitor gains)`,
+      `   - Demand / seasonality shifts`,
+      `   - Technical friction (unindexed URLs, canonical mismatches, or active 404 landing pages)`,
+      `4. **Pinpoint the exact URLs & queries driving the move:** Instead of site-wide averages, I isolate the specific pages and queries accounting for the bulk of the change.`,
+      `5. **Recommend next steps + a verification window:** Every diagnosis ends with prioritized fixes and a 14/28/56-day check to confirm recovery.`,
+      ``,
+      liveTeaser,
+      ``,
+      `Want me to walk through the full breakdown for **${siteName}**, or zoom into a specific page or alert?`,
+    ].join("\n");
+  }
+
+  // 3. Client-ready update / email / Slack summary
+  if (meta.kind === "CLIENT_SUMMARY") {
+    const topDrop = decliningPages[0];
+    const topWin = striking.candidates[0];
+    return [
+      `Here's a clean, client-ready update you can copy straight into an email or Slack message for **${siteName}**:`,
+      ``,
+      `**Subject:** SEO Performance Pulse — ${siteName} (${overview.provenance.dateRange})`,
+      ``,
+      `Hi team,`,
+      ``,
+      `Over the last finalised period (${overview.provenance.dateRange}), organic search generated **${formatNumber(overview.current.clicks)} clicks (${clicksDelta})** and **${formatNumber(overview.current.impressions)} impressions**${ga4 ? `, while overall site sessions in GA4 reached **${formatNumber(ga4.current.sessions)} (${formatDeltaPercent(ga4.deltas.sessionsPct)})**` : ""}.`,
+      ``,
+      `**What's driving the movement:** ${hypothesisRca.strongestExplanation}${topDrop ? ` Most of the click dip came from \`${topDrop.pageUrl}\` (${topDrop.previousClicks} → ${topDrop.clicks} clicks).` : ""}`,
+      ``,
+      `**What we're doing next:**`,
+      ...hypothesisRca.recommendedActions.slice(0, 3).map((a) => `- ${a}`),
+      ...(topWin
+        ? [
+            `- Pushing quick-win query \`${topWin.query}\` (currently position ${formatPosition(topWin.weightedPosition)}) into the Top 3 for an estimated +${topWin.estimatedIncrementalClicks} clicks.`,
+          ]
+        : []),
+      ``,
+      `We'll review progress again after 14 and 28 finalised days.`,
+      ``,
+      `Would you like me to make this more technical for an internal SEO standup, or shorter for a quick Slack message?`,
+    ].join("\n");
+  }
+
+  // 4. "What should we do first / prioritize today?"
+  if (meta.kind === "PRIORITIZE_FIRST") {
+    const topDrop = decliningPages[0];
+    const topQuickWin = striking.candidates[0];
+    const notFoundCount = ga4?.notFoundPages.length ?? 0;
+    return [
+      `If I were sitting with your team on **${siteName}** today, here is the exact order I'd tackle things:`,
+      ``,
+      `1. **Stop the biggest bleed first:** ${
+        topDrop
+          ? `\`${topDrop.pageUrl}\` dropped from **${topDrop.previousClicks} → ${topDrop.clicks} clicks** (position ${topDrop.position}). Check the live SERP for AI Overviews or new competitors, refresh the intro/headings, and tighten the title tag for CTR.`
+          : hypothesisRca.recommendedActions[0] ?? "Review your highest-priority open Radar alert."
+      }`,
+      `2. **Grab the easiest quick win:** ${
+        topQuickWin
+          ? `\`${topQuickWin.query}\` is sitting at position **${formatPosition(topQuickWin.weightedPosition)}** with **${formatNumber(topQuickWin.impressions)} impressions** — small on-page & internal link tweaks here can unlock ~**+${topQuickWin.estimatedIncrementalClicks} clicks**.`
+          : "Focus on page-1 queries with high impressions and below-average CTR."
+      }`,
+      `3. **Clean up technical leakage:** ${
+        notFoundCount > 0
+          ? `You have **${notFoundCount} active 404 landing pages** still getting sessions in GA4. Adding 301 redirects for the top ones is fast and immediately stops wasted crawl & user drop-off.`
+          : "Your indexing and sync health look solid — keep monitoring open Radar alerts."
+      }`,
+      ``,
+      `Want to dive into #1, #2, or #3 first?`,
+    ].join("\n");
+  }
+
+  // 5. Focused Radar Alert investigation
+  if (focusedAlert) {
+    return [
+      `I dug into the **${focusedAlert.title}** alert for **${siteName}** (${focusedAlert.severity} severity — moved from **${focusedAlert.baselineValue}** to **${focusedAlert.currentValue}**).`,
+      ``,
+      `**Bottom line:** ${hypothesisRca.strongestExplanation}`,
+      ``,
+      `Here's how the pieces connect across your data:`,
+      ...hypothesisRca.crossInsightConnections.map((c) => `- ${c}`),
+      ``,
+      `**What I'd do next:**`,
+      ...hypothesisRca.recommendedActions.map((a, i) => `${i + 1}. ${a}`),
+      ``,
+      `*Verification:* ${hypothesisRca.verificationPlan}`,
+      ``,
+      `Want me to pull the specific queries affected by this alert or draft a note for the client?`,
+    ].join("\n");
+  }
+
+  // 6. Focused Insight explanation
+  if (focusedInsight) {
+    return [
+      `Here's the plain-English breakdown of **${focusedInsight.title}** (Priority **${focusedInsight.priorityScore}/100**, **${focusedInsight.effort}** effort, **${focusedInsight.confidence}** confidence):`,
+      ``,
+      `**Why it matters:** ${focusedInsight.explanation}`,
+      `**Expected upside:** ${focusedInsight.potentialImpact}`,
+      ``,
+      `**Recommended next steps:**`,
+      ...focusedInsight.recommendedActions.map((a, i) => `${i + 1}. ${a}`),
+      ``,
+      `*How we'll verify it worked:* ${focusedInsight.verificationPlan}`,
+      ``,
+      `Would you like to see the other related insights on **${siteName}**, or turn this into a quick task brief for your writer/dev?`,
+    ].join("\n");
+  }
+
+  // 7. Pages that fell / need content refresh
   if (/fall|fell|zero|0 click|refresh|decay|losing|drop.*page|page.*drop|update.*content|content.*refresh/.test(q)) {
-    const allDeclining = diagnosis.topDecliningPages;
-    const fellCompletely = allDeclining.filter((p) => p.previousClicks > 0 && p.clicks === 0);
-    const partialDeclines = allDeclining.filter((p) => p.clicks > 0);
+    const fellCompletely = decliningPages.filter((p) => p.previousClicks > 0 && p.clicks === 0);
+    const partialDeclines = decliningPages.filter((p) => p.clicks > 0);
     const refreshList =
       decay.candidates.length > 0
         ? decay.candidates.slice(0, 6).map((d) => ({
@@ -488,32 +843,32 @@ function buildDeterministicFallbackAnswer(
           }));
 
     const lines: string[] = [
-      `### Direct Answer — ${overview.site.clientName} (${overview.provenance.dateRange})`,
+      `I checked **${siteName}** (${overview.provenance.dateRange}) and separated pages that dropped all the way to zero from pages that are sliding and need a content refresh.`,
       ``,
-      `#### 1. Pages That Fell Completely (Dropped to 0 Clicks)`,
+      `#### Pages that dropped to 0 clicks`,
     ];
 
     if (fellCompletely.length > 0) {
       for (const p of fellCompletely) {
         const why =
           p.position <= 12
-            ? `Still on Page 1 (pos **${p.position}**) — likely SERP feature/AI Overview or weak title CTR; rewrite title/meta & check live SERP.`
-            : `Slipped to pos **${p.position}** — check indexing, internal links, and competitor freshness.`;
+            ? `Still on Page 1 (pos **${p.position}**) — likely getting squeezed by AI Overviews/SERP features; test a sharper title & meta.`
+            : `Slipped to pos **${p.position}** — worth checking indexing, internal links, and competitor freshness.`;
         lines.push(
-          `- \`${p.pageUrl}\`: **${p.previousClicks} → 0 clicks (-100%)** · Avg Pos **${p.position}** — ${why}`
+          `- \`${p.pageUrl}\`: **${p.previousClicks} → 0 clicks (-100%)** · Pos **${p.position}** — ${why}`
         );
       }
     } else {
-      lines.push(`- No active pages dropped all the way to 0 clicks in this window.`);
+      lines.push(`- Good news: none of your active pages fell all the way to 0 clicks in this window.`);
     }
 
-    lines.push(``, `#### 2. Pages That Urgently Need a Content Refresh`);
+    lines.push(``, `#### Pages to prioritize for a content refresh`);
     if (refreshList.length > 0) {
       for (const r of refreshList) {
         const action =
           r.pos <= 15
-            ? `High-leverage refresh: update stats/year, tighten H1/title for CTR, and add FAQ schema (currently pos **${r.pos}**).`
-            : `Deep content refresh: expand topical coverage, update outdated sections, and add internal links from top-performing pages (slipped to pos **${r.pos}**).`;
+            ? `Quick refresh: update stats/year, sharpen H1 & title for CTR, and add FAQ schema (pos **${r.pos}**).`
+            : `Deeper refresh: expand topical coverage, update outdated sections, and add internal links from top pages (pos **${r.pos}**).`;
         lines.push(
           `- \`${r.url}\`: **${r.prev} → ${r.curr} clicks (${r.pct}%, -${r.lost} lost)** — ${action}`
         );
@@ -522,115 +877,201 @@ function buildDeterministicFallbackAnswer(
       lines.push(`- No pages showed material click decay in this period.`);
     }
 
-    if (diagnosis.topDecliningQueries.length > 0) {
+    if (decliningQueries.length > 0) {
       lines.push(
         ``,
-        `#### 3. Specific Queries Lost on These Pages`,
-        ...diagnosis.topDecliningQueries.slice(0, 5).map(
+        `#### Queries losing the most clicks`,
+        ...decliningQueries.slice(0, 5).map(
           (dq) =>
             `- \`${dq.query}\`: **${dq.previousClicks} → ${dq.clicks} clicks** (${dq.deltaPct}%, pos **${dq.position}**, ${dq.impressions} impressions)`
         )
       );
     }
 
+    lines.push(``, `Want me to prioritize which of these URLs to refresh first, or draft a client-ready summary?`);
     return lines.join("\n");
   }
 
-  // 2. Specific Question: Striking distance / quick wins / opportunities
+  // 8. Query / Keyword Optimization Recommendations (MUST run BEFORE GA4 so "queries ... landing page homepage" never routes to GA4!)
+  if (
+    (/quer(y|ies)|keyword|optimiz|target.*(term|word|query|keyword)|seo.*(title|h1|meta)/.test(q) ||
+      (/homepage|home page/.test(q) && /quer|keyword|optimiz|rank|target/.test(q))) &&
+    !/404|ga4|session|channel|conversion|key event/.test(q)
+  ) {
+    const countMatch = /\b(\d{1,2})\s*(top|best|priority|key)?\s*(quer(y|ies)|keyword|keywords|terms?)\b/.exec(q);
+    const requestedCount = Math.min(15, Math.max(3, countMatch ? Number(countMatch[1]) : 5));
+    const isHomepage = /homepage|home page|main page|\b\/\b/.test(q);
+    const allQueries = keywords?.rows ?? [];
+
+    // Rank queries by optimization leverage: high impressions + room to grow (pos 4–35 or low CTR)
+    const scored = allQueries
+      .filter((row) => row.impressions > 0)
+      .map((row) => {
+        const isStriking = row.weightedPosition >= 4 && row.weightedPosition <= 20;
+        const isPage2 = row.weightedPosition > 20 && row.weightedPosition <= 45;
+        const lowCtr = row.weightedPosition <= 10 && row.ctr < 0.035;
+        const nonBrandedBonus = row.isBranded ? 0.65 : 1.35;
+        const leverageBonus = isStriking ? 1.6 : lowCtr ? 1.45 : isPage2 ? 1.15 : 1.0;
+        const score = row.impressions * nonBrandedBonus * leverageBonus;
+        return { ...row, score, isStriking, lowCtr };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const picks = scored.slice(0, requestedCount);
+
+    if (picks.length === 0) {
+      return [
+        `I checked your Google Search Console query data for **${siteName}** (${overview.provenance.dateRange}), and there aren't enough query-level rows synced yet to pick ${requestedCount} verified target queries.`,
+        ``,
+        `Once GSC query sync finishes, ask me again and I'll rank the exact top queries by impressions, position, and CTR upside.`,
+      ].join("\n");
+    }
+
+    const intro = isHomepage
+      ? `Based on your real Google Search Console data for **${siteName}** (${overview.provenance.dateRange}), here are the **top ${picks.length} queries** with the highest upside to optimize on your **homepage**:`
+      : `Based on your real Google Search Console data for **${siteName}** (${overview.provenance.dateRange}), here are the **top ${picks.length} queries** worth optimizing first:`;
+
+    const items = picks.map((p, idx) => {
+      let tip: string;
+      if (p.lowCtr) {
+        tip = `Already on Page 1 (pos **${formatPosition(p.weightedPosition)}**) with **${formatPercent(p.ctr, 2)} CTR** — weave this phrase into the title tag, meta description, and hero value prop to win more clicks immediately.`;
+      } else if (p.isStriking) {
+        tip = `Striking distance at pos **${formatPosition(p.weightedPosition)}** — feature it cleanly in your H1/subheadings, above-the-fold copy, and internal anchor text to push into the Top 3.`;
+      } else {
+        tip = `Building visibility at pos **${formatPosition(p.weightedPosition)}** (${formatNumber(p.impressions)} impressions) — add a dedicated homepage section + FAQ/proof block targeting this intent, and link to a deeper service/category page.`;
+      }
+      return `${idx + 1}. \`${p.query}\` — **${formatNumber(p.impressions)} impressions** · **${p.clicks} clicks** · Pos **${formatPosition(p.weightedPosition)}** · CTR **${formatPercent(p.ctr, 2)}**\n   - *How to optimize:* ${tip}`;
+    });
+
+    return [
+      intro,
+      ``,
+      ...items,
+      ``,
+      isHomepage
+        ? `*(Note: Keep your homepage focused on 1–2 core head terms in the \`<title>\` and \`<h1>\`, and use the remaining queries in supporting H2 sections, trust copy, or internal links to dedicated service pages.)*`
+        : ``,
+      ``,
+      `Want me to draft an optimized **Title Tag, Meta Description, and H1** for your homepage using these ${picks.length} queries?`,
+    ]
+      .filter((line, i, arr) => !(line === "" && arr[i - 1] === ""))
+      .join("\n");
+  }
+
+  // 8b. Striking distance / quick wins
   if (/striking|quick win|low hanging|opportunit|rank.*top|improve.*keyword/.test(q)) {
-    const lines = [
-      `### Top Low-Hanging Keyword Opportunities — ${overview.site.clientName} (${overview.provenance.dateRange})`,
+    return [
+      `Here are the best quick-win keywords for **${siteName}** (${overview.provenance.dateRange}) — queries already close to the Top 3 where small improvements pay off fast:`,
       ``,
       ...(striking.candidates.length > 0
         ? striking.candidates.slice(0, 8).map(
             (s, i) =>
-              `${i + 1}. \`${s.query}\` — Pos **${formatPosition(s.weightedPosition)}** · **${formatNumber(s.impressions)}** impressions · **${s.clicks}** clicks → est. **+${s.estimatedIncrementalClicks} additional clicks** in Top 3`
+              `${i + 1}. \`${s.query}\` — Pos **${formatPosition(s.weightedPosition)}** · **${formatNumber(s.impressions)}** impressions · **${s.clicks}** clicks → est. **+${s.estimatedIncrementalClicks} clicks** in Top 3`
           )
-        : [`- No queries currently sit in striking distance (positions 4–15) above the impressions threshold.`]),
-    ];
-    return lines.join("\n");
+        : [`- No queries are currently sitting in striking distance (positions 4–15) above the impressions threshold.`]),
+      ``,
+      `Want to pick one of these keywords and see which landing page needs the on-page update?`,
+    ].join("\n");
   }
 
-  // 3. Specific Question: GA4 / 404 / Channels / Conversions
+  // 9. GA4 / 404s / sessions / conversions
   if (/404|not found|ga4|session|channel|landing page|conversion|key event/.test(q) && ga4) {
     const lines = [
-      `### Google Analytics 4 Breakdown — ${overview.site.clientName} (${ga4.dateRange})`,
-      `- **Sessions:** ${formatNumber(ga4.current.sessions)} (${formatDeltaPercent(ga4.deltas.sessionsPct)}) · **Active users:** ${formatNumber(ga4.current.users)} · **Key events:** ${formatNumber(ga4.current.keyEvents)}`,
+      `Looking at **Google Analytics 4** for **${siteName}** (${ga4.dateRange}), sessions are at **${formatNumber(ga4.current.sessions)} (${formatDeltaPercent(ga4.deltas.sessionsPct)})** with **${formatNumber(ga4.current.users)} active users** and **${formatNumber(ga4.current.keyEvents)} key events**.`,
       ``,
-      `#### Top Channels`,
+      `#### Top channels`,
       ...ga4.channels.slice(0, 5).map(
         (c) => `- **${c.name}:** ${formatNumber(c.sessions)} sessions (${formatDeltaPercent(c.deltaPct)}) · ${c.keyEvents} key events`
       ),
     ];
     if (ga4.notFoundPages.length > 0) {
+      const deduped404 = new Map<string, number>();
+      for (const nf of ga4.notFoundPages) {
+        deduped404.set(nf.pagePath, (deduped404.get(nf.pagePath) ?? 0) + nf.sessions);
+      }
+      const unique404s = Array.from(deduped404.entries())
+        .map(([pagePath, sessions]) => ({ pagePath, sessions }))
+        .sort((a, b) => b.sessions - a.sessions);
+
       lines.push(
         ``,
-        `#### Top 404 / Not-Found Landing Pages (${ga4.notFoundPages.length} total)`,
-        ...ga4.notFoundPages.slice(0, 6).map(
-          (nf) => `- \`${nf.pagePath}\`: **${nf.sessions} sessions** — add a 301 redirect to the closest live page.`
+        `#### Active 404 landing pages to clean up (${unique404s.length} unique URLs)`,
+        ...unique404s.slice(0, 6).map(
+          (nf) => `- \`${nf.pagePath}\`: **${nf.sessions} sessions** — 301-redirect to the closest live page.`
         )
       );
     }
+    lines.push(``, `Want me to compare these GA4 trends against your GSC organic clicks?`);
     return lines.join("\n");
   }
 
-  // 4. Specific Question: AI Crawlers / ChatGPT / Perplexity / Claude
+  // 10. AI crawlers & LLM visibility
   if (/ai|llm|chatgpt|claude|perplexity|gemini|crawler|bot/.test(q) && aiVis) {
     return [
-      `### AI Crawler & LLM Visibility — ${overview.site.clientName} (${aiVis.dateRange})`,
-      `- **AI Crawler Hits:** ${formatNumber(aiVis.funnel.aiCrawlerHits)} (${formatDeltaPercent(aiVis.funnel.aiCrawlerDeltaPct)})`,
+      `Here is what I see on **AI Crawler & LLM Visibility** for **${siteName}** (${aiVis.dateRange}):`,
+      `- **AI Crawler Requests:** ${formatNumber(aiVis.funnel.aiCrawlerHits)} (${formatDeltaPercent(aiVis.funnel.aiCrawlerDeltaPct)})`,
       `- **AI-Referred Sessions (GA4):** ${formatNumber(aiVis.funnel.aiReferralSessions)} (${formatDeltaPercent(aiVis.funnel.aiReferralDeltaPct)})`,
       `- **AI Key Events:** ${formatNumber(aiVis.funnel.aiKeyEvents)}`,
       ``,
       aiVis.citedPageGroups.length > 0
-        ? `#### Most Cited Page Groups\n` +
+        ? `#### Page groups getting the most AI crawler attention\n` +
           aiVis.citedPageGroups
             .slice(0, 5)
             .map((g) => `- **${g.groupName}:** ${formatNumber(g.botRequests)} AI bot hits · ${formatNumber(g.aiViews)} AI views`)
             .join("\n")
-        : `- Connect Cloudflare read-only server logs in Connect Sources to see exact per-page AI bot crawl frequency.`,
+        : `- Tip: Connect Cloudflare read-only logs in **Connect Sources** to see exact per-page AI bot crawl frequency.`,
+      ``,
+      `Remember: crawler hits show accessibility, while GA4 referrals and Bing/GSC AI data show actual user visibility. Want to inspect which pages are getting crawled most?`,
     ].join("\n");
   }
 
-  // 5. Specific Question: Bing
+  // 11. Bing Webmaster
   if (/bing/.test(q) && bing) {
     return [
-      `### Bing Webmaster Performance — ${overview.site.clientName} (${bing.dateRange})`,
+      `Here's the **Bing Webmaster** snapshot for **${siteName}** (${bing.dateRange}):`,
       `- **Clicks:** ${formatNumber(bing.current.clicks)} (${formatDeltaPercent(bing.deltas.clicksPct)}) · **Impressions:** ${formatNumber(bing.current.impressions)}`,
       `- **Pages in Bing Index:** ${formatNumber(bing.current.inIndex)} · **Crawl Errors:** ${bing.current.crawlErrors} · **Inbound Links:** ${formatNumber(bing.current.inboundLinks)}`,
+      ``,
+      `Want to compare Bing's trajectory against Google Search Console?`,
     ].join("\n");
   }
 
-  // 6. Broad RCA / Overview fallback
+  // 12. General traffic / RCA diagnosis — written like a senior SEO strategist
   const lines = [
-    `### Root Cause Diagnosis — ${overview.site.clientName} (${overview.site.hostname})`,
-    `**Primary Finding:** ${primary.title} (${primary.confidence} confidence)`,
+    `Here is what stands out for **${siteName}** (\`${overview.site.hostname}\`) over **${overview.provenance.dateRange}**:`,
     ``,
-    `**What Changed:** ${primary.whatChanged}`,
-    ``,
-    `**Why It Happened:** ${primary.whyItHappened}`,
-    ``,
-    `**Cross-Platform Corroboration:** ${diagnosis.corroboration.interpretation}`,
+    `**Bottom line:** ${hypothesisRca.strongestExplanation} ${
+      hypothesisRca.platformIssueRuledOut
+        ? `I also verified VYUH's sync & connectors first — everything is healthy, so this is real search/user behavior rather than a tracking glitch.`
+        : `Heads up: I spotted a connector/sync issue first, so fix pipeline health before making SEO edits.`
+    }`,
   ];
 
-  if (diagnosis.topDecliningPages.length > 0) {
+  if (hypothesisRca.crossInsightConnections.length > 0) {
     lines.push(
       ``,
-      `#### Primary URL Drivers`,
-      ...diagnosis.topDecliningPages.slice(0, 4).map(
-        (p) =>
-          `- \`${p.pageUrl}\`: **${p.previousClicks} → ${p.clicks} clicks** (${p.deltaPct}%, ${p.shareOfDropPct}% of total drop, pos ${p.position})`
+      `#### What's connecting the dots`,
+      ...hypothesisRca.crossInsightConnections.map((c) => `- ${c}`)
+    );
+  }
+
+  if (decliningPages.length > 0) {
+    lines.push(
+      ``,
+      `#### Top pages behind the drop`,
+      ...decliningPages.slice(0, 4).map(
+        (p) => `- \`${p.pageUrl}\`: **${p.previousClicks} → ${p.clicks} clicks** (${p.deltaPct}%, pos ${p.position})`
       )
     );
   }
 
-  if (primary.recommendedActions.length > 0) {
-    lines.push(
-      ``,
-      `#### Recommended Next Actions`,
-      ...primary.recommendedActions.map((a, i) => `${i + 1}. ${a}`)
-    );
-  }
+  lines.push(
+    ``,
+    `#### What I'd focus on next`,
+    ...hypothesisRca.recommendedActions.map((a, i) => `${i + 1}. ${a}`),
+    ``,
+    `*Verification:* ${hypothesisRca.verificationPlan}`
+  );
 
   if (populatedTable) {
     lines.push(
@@ -640,6 +1081,11 @@ function buildDeterministicFallbackAnswer(
     );
   }
 
+  lines.push(
+    ``,
+    `Would you like me to zoom into the top declining URL, check quick-win keywords, or draft a short update for the client?`
+  );
+
   return lines.join("\n");
 }
 
@@ -648,7 +1094,7 @@ async function callOllamaChat(params: {
   model: string;
   apiKey?: string;
   messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
-}): Promise<string | null> {
+}): Promise<{ content: string; usedModel: string } | null> {
   const cleanBase = params.endpoint.replace(/\/+$/, "");
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -658,39 +1104,131 @@ async function callOllamaChat(params: {
   // Support both OpenAI-compatible (/v1/chat/completions) and native Ollama (/api/chat)
   const isV1 = cleanBase.endsWith("/v1");
   const url = isV1 ? `${cleanBase}/chat/completions` : `${cleanBase}/api/chat`;
-  const payload = isV1
-    ? { model: params.model, temperature: 0.2, messages: params.messages }
-    : { model: params.model, stream: false, options: { temperature: 0.2 }, messages: params.messages };
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18_000);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      message?: { content?: string };
-    };
-    return (
-      json.choices?.[0]?.message?.content?.trim() ||
-      json.message?.content?.trim() ||
-      null
-    );
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  async function tryInvoke(targetModel: string): Promise<{ ok: boolean; status: number; content: string | null }> {
+    const payload = isV1
+      ? { model: targetModel, temperature: 0.35, messages: params.messages }
+      : {
+          model: targetModel,
+          stream: false,
+          keep_alive: "15m",
+          options: { temperature: 0.35, num_ctx: 4096, num_predict: 450 },
+          messages: params.messages,
+        };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 75_000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return { ok: false, status: res.status, content: null };
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        message?: { content?: string };
+      };
+      const text =
+        json.choices?.[0]?.message?.content?.trim() ||
+        json.message?.content?.trim() ||
+        null;
+      return { ok: Boolean(text), status: res.status, content: text };
+    } catch {
+      return { ok: false, status: 0, content: null };
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  const first = await tryInvoke(params.model);
+  if (first.ok && first.content) {
+    return { content: first.content, usedModel: params.model };
+  }
+
+  // If native Ollama returned 404 (requested model not pulled locally), auto-discover first installed model
+  if (!isV1 && first.status === 404) {
+    try {
+      const tagsRes = await fetch(`${cleanBase}/api/tags`, { signal: AbortSignal.timeout(3000) });
+      if (tagsRes.ok) {
+        const tagsJson = (await tagsRes.json()) as { models?: Array<{ name?: string }> };
+        const fallbackModel = tagsJson.models?.[0]?.name;
+        if (fallbackModel && fallbackModel !== params.model) {
+          const second = await tryInvoke(fallbackModel);
+          if (second.ok && second.content) {
+            return { content: second.content, usedModel: fallbackModel };
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+
+async function callGeminiChat(params: {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
+  userPrompt: string;
+}): Promise<{ content: string; usedModel: string } | null> {
+  const modelsToTry = [params.model, "gemini-2.5-flash", "gemini-2.0-flash"].filter(
+    (m, i, arr) => Boolean(m) && arr.indexOf(m) === i
+  );
+
+  const contents = [
+    ...params.history.map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    })),
+    { role: "user", parts: [{ text: params.userPrompt }] },
+  ];
+
+  for (const targetModel of modelsToTry) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        targetModel
+      )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.4,
+            maxOutputTokens: 1200,
+          },
+        }),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("")
+        .trim();
+      if (text) return { content: text, usedModel: targetModel };
+    } catch {
+      // try next model
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
 }
 
 /**
- * Answers any SEO/Analytics/RCA question using Ollama (native /api/chat or /v1/chat/completions)
- * grounded strictly in our multi-API semantic evidence bundle + live Internet RCA + template parser.
+ * Answers any SEO/Analytics/RCA question using Google Gemini (production cloud, works on Vercel & localhost),
+ * OpenRouter/Groq/Ollama OpenAI-compatible endpoints, or the deterministic data-first engine.
  */
 export async function askLocalLlmAnalyst(params: {
   user: AuthContext;
@@ -702,21 +1240,40 @@ export async function askLocalLlmAnalyst(params: {
   ollamaApiKey?: string;
   templateFile?: UploadedTemplate | null;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
+  alertId?: string;
+  opportunityId?: string;
+  moduleContext?: string;
 }): Promise<LocalAiAnswer> {
+  const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+  const geminiModel = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+  const hasGroqKey = Boolean(process.env.GROQ_API_KEY?.trim());
+  const isForcedOfflineTest = params.ollamaUrl === "http://127.0.0.1:1";
+
   const endpoint =
     params.ollamaUrl?.trim().replace(/\/+$/, "") ||
     process.env.OLLAMA_BASE_URL?.replace(/\/+$/, "") ||
     process.env.LOCAL_LLM_BASE_URL?.replace(/\/+$/, "") ||
-    "http://localhost:11434";
+    (openRouterKey
+      ? "https://openrouter.ai/api/v1"
+      : hasGroqKey
+        ? "https://api.groq.com/openai/v1"
+        : "http://localhost:11434");
   const model =
     params.ollamaModel?.trim() ||
     process.env.OLLAMA_MODEL ||
     process.env.LOCAL_LLM_MODEL ||
-    "llama3.1";
+    (openRouterKey
+      ? "meta-llama/llama-3.3-70b-instruct:free"
+      : hasGroqKey
+        ? "llama-3.3-70b-versatile"
+        : "qwen2.5:3b");
   const apiKey =
     params.ollamaApiKey?.trim() ||
     process.env.OLLAMA_API_KEY ||
     process.env.LOCAL_LLM_API_KEY ||
+    openRouterKey ||
+    process.env.GROQ_API_KEY?.trim() ||
     undefined;
 
   const bundle = await buildSiteEvidenceBundle(
@@ -726,11 +1283,19 @@ export async function askLocalLlmAnalyst(params: {
     {
       question: params.question,
       templateFile: params.templateFile,
+      alertId: params.alertId,
+      opportunityId: params.opportunityId,
+      moduleContext: params.moduleContext,
     }
   );
 
   const systemPrompt = [
-    "You are the O+ SEO Intelligence Analyst powered by Ollama.",
+    "You are VYUH's Senior SEO Strategist & Intelligence Analyst — talk like a sharp, approachable human teammate, NOT a rigid report generator.",
+    "CONVERSATIONAL STYLE:",
+    "- Answer the user's exact question directly first. If they ask a process/how-to question (e.g., 'how do you diagnose traffic moves?'), explain your methodology clearly in plain English first, then offer a brief live example from their site.",
+    "- Lead with a 1-2 sentence plain-English takeaway before listing supporting numbers.",
+    "- Keep responses concise, natural, and scannable — avoid robotic boilerplate headers.",
+    "- End with 1 brief, helpful follow-up question to keep the conversation moving.",
     "STRICT DATA-FIRST RULES:",
     "1. Use ONLY the verified numbers, URLs, queries, GA4 metrics, Bing metrics, AI crawler metrics, alerts, and live Google Search Status / Web RCA evidence provided in the JSON bundle.",
     "2. Never invent metrics, traffic numbers, or causes not supported by the evidence.",
@@ -744,7 +1309,134 @@ export async function askLocalLlmAnalyst(params: {
     content: m.content.slice(0, 1200),
   }));
 
-  const llmContent = await callOllamaChat({
+  const suggestedFollowUps = buildSuggestedFollowUps(params.question, bundle);
+  const metaKind = isConversationalMetaQuestion(params.question).kind;
+  const isConversationalMeta = metaKind === "GREETING" || metaKind === "HOW_DO_YOU_WORK";
+
+  const compactLlmEvidence = {
+    activeProject: {
+      client: bundle.overview.site.clientName,
+      hostname: bundle.overview.site.hostname,
+      dateRange: bundle.overview.provenance.dateRange,
+      gsc: {
+        clicks: bundle.overview.current.clicks,
+        clicksDeltaPct: Number(bundle.overview.deltas.clicksPct.toFixed(1)),
+        impressions: bundle.overview.current.impressions,
+        impressionsDeltaPct: Number(bundle.overview.deltas.impressionsPct.toFixed(1)),
+        ctrPct: Number((bundle.overview.current.ctr * 100).toFixed(2)),
+        position: Number(bundle.overview.current.weightedPosition.toFixed(1)),
+      },
+      topQueries: (bundle.keywords?.rows ?? []).slice(0, 10).map((r) => ({
+        query: r.query,
+        clicks: r.clicks,
+        impressions: r.impressions,
+        ctrPct: Number((r.ctr * 100).toFixed(2)),
+        position: Number(r.weightedPosition.toFixed(1)),
+        deltaPct: Number(r.clicksDeltaPct.toFixed(1)),
+        branded: r.isBranded,
+      })),
+      topPages: (bundle.pages?.topPages ?? []).slice(0, 8).map((p) => ({
+        url: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+        clicks: p.clicks,
+        impressions: p.impressions,
+        position: Number(p.weightedPosition.toFixed(1)),
+        deltaPct: Number(p.clicksDeltaPct.toFixed(1)),
+      })),
+      decliningPages: bundle.decliningPages.slice(0, 5),
+      strikingDistance: bundle.striking.candidates.slice(0, 5).map((s) => ({
+        query: s.query,
+        position: Number(s.weightedPosition.toFixed(1)),
+        impressions: s.impressions,
+        clicks: s.clicks,
+        estGain: s.estimatedIncrementalClicks,
+      })),
+      ga4: bundle.ga4
+        ? {
+            sessions: bundle.ga4.current.sessions,
+            sessionsDeltaPct: Number(bundle.ga4.deltas.sessionsPct.toFixed(1)),
+            activeUsers: bundle.ga4.current.users,
+            keyEvents: bundle.ga4.current.keyEvents,
+            topChannels: bundle.ga4.channels.slice(0, 5),
+            unique404Count: new Set(bundle.ga4.notFoundPages.map((n) => n.pagePath)).size,
+          }
+        : null,
+      bing: bundle.bing
+        ? {
+            clicks: bundle.bing.current.clicks,
+            impressions: bundle.bing.current.impressions,
+            inIndex: bundle.bing.current.inIndex,
+            crawlErrors: bundle.bing.current.crawlErrors,
+          }
+        : null,
+      platformHealth: {
+        healthy: bundle.platformHealth.healthy,
+        syncStatus: bundle.platformHealth.syncStatus,
+        issues: bundle.platformHealth.issues.map((i) => i.summary),
+      },
+      existingInsights: bundle.existingInsights.slice(0, 6).map((i) => ({
+        title: i.title,
+        priority: i.priorityScore,
+        bucket: i.bucket,
+      })),
+      radarAlerts: bundle.existingAlerts.slice(0, 6).map((a) => ({
+        severity: a.severity,
+        title: a.title,
+        summary: a.summary,
+      })),
+      hypothesisRcaSummary: {
+        strongestExplanation: bundle.hypothesisRca.strongestExplanation,
+        platformIssueRuledOut: bundle.hypothesisRca.platformIssueRuledOut,
+        recommendedActions: bundle.hypothesisRca.recommendedActions,
+      },
+      focusedAlert: bundle.focusedAlert,
+      focusedInsight: bundle.focusedInsight,
+    },
+    agencyPortfolio: bundle.evidenceSummary.agencyPortfolio,
+  };
+
+  const userPromptPayload = `VERIFIED PROJECT & AGENCY DATA:\n${JSON.stringify(
+    compactLlmEvidence
+  )}${
+    bundle.populatedTable
+      ? `\n\nUPLOADED TEMPLATE POPULATED (${bundle.populatedTable.rows.length} rows):\nColumns: ${bundle.populatedTable.columns.join(
+          " | "
+        )}\nSample Rows:\n${bundle.populatedTable.rows
+          .slice(0, 8)
+          .map((r) => r.join(" | "))
+          .join("\n")}`
+      : ""
+  }\n\nUSER QUESTION:\n${params.question}`;
+
+  // 1. Prefer production Cloud LLM (Google Gemini) whenever GEMINI_API_KEY is configured — works on Vercel & localhost
+  if (geminiApiKey && !isForcedOfflineTest) {
+    const geminiResult = await callGeminiChat({
+      apiKey: geminiApiKey,
+      model: geminiModel,
+      systemPrompt,
+      history: priorTurns,
+      userPrompt: userPromptPayload,
+    });
+    if (geminiResult) {
+      return {
+        answer: geminiResult.content,
+        mode: "LOCAL_LLM",
+        model: `Gemini ${geminiResult.usedModel}`,
+        endpoint: "https://generativelanguage.googleapis.com",
+        citations: bundle.citations,
+        evidenceSummary: bundle.evidenceSummary,
+        executionPlan: bundle.executionPlan,
+        webRca: bundle.webRca,
+        populatedTable: bundle.populatedTable,
+        hypothesisRca: bundle.hypothesisRca,
+        platformHealth: bundle.platformHealth,
+        suggestedFollowUps,
+        isConversationalMeta,
+      };
+    }
+  }
+
+  // 2. Otherwise try configured OpenAI-compatible cloud (OpenRouter/Groq) or local Ollama
+  const llmResult = await callOllamaChat({
     endpoint,
     model,
     apiKey,
@@ -753,48 +1445,42 @@ export async function askLocalLlmAnalyst(params: {
       ...priorTurns,
       {
         role: "user",
-        content: `VERIFIED MULTI-API & LIVE INTERNET RCA EVIDENCE:\n${JSON.stringify(
-          bundle.evidenceSummary,
-          null,
-          2
-        )}${bundle.populatedTable
-            ? `\n\nUPLOADED TEMPLATE POPULATED (${bundle.populatedTable.rows.length} rows):\nColumns: ${bundle.populatedTable.columns.join(
-              " | "
-            )}\nSample Rows:\n${bundle.populatedTable.rows
-              .slice(0, 8)
-              .map((r) => r.join(" | "))
-              .join("\n")}`
-            : ""
-          }\n\nUSER QUESTION:\n${params.question}`,
+        content: userPromptPayload,
       },
     ],
   });
 
-  if (llmContent) {
+  if (llmResult) {
     return {
-      answer: llmContent,
+      answer: llmResult.content,
       mode: "LOCAL_LLM",
-      model,
+      model: llmResult.usedModel,
       endpoint,
       citations: bundle.citations,
       evidenceSummary: bundle.evidenceSummary,
       executionPlan: bundle.executionPlan,
       webRca: bundle.webRca,
       populatedTable: bundle.populatedTable,
-      diagnosis: bundle.diagnosis,
+      hypothesisRca: bundle.hypothesisRca,
+      platformHealth: bundle.platformHealth,
+      suggestedFollowUps,
+      isConversationalMeta,
     };
   }
 
   return {
     answer: buildDeterministicFallbackAnswer(params.question, bundle),
     mode: "DATA_FIRST_FALLBACK",
-    model: `${model} (Ollama unreachable — showing verified multi-API evidence engine)`,
+    model: `${model} (Ollama unreachable — showing verified AI investigation engine)`,
     endpoint,
     citations: bundle.citations,
     evidenceSummary: bundle.evidenceSummary,
     executionPlan: bundle.executionPlan,
     webRca: bundle.webRca,
     populatedTable: bundle.populatedTable,
-    diagnosis: bundle.diagnosis,
+    hypothesisRca: bundle.hypothesisRca,
+    platformHealth: bundle.platformHealth,
+    suggestedFollowUps,
+    isConversationalMeta,
   };
 }

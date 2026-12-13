@@ -11,6 +11,8 @@ import {
   verifyBingApiKeyAndListSites,
 } from "@/lib/connectors/bing";
 import { detectAndAlertSiloIntentShifts } from "@/lib/semantic/intent-shift-detector";
+import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
+import { detectAndPersistSiteOpportunities } from "@/lib/semantic/opportunity-engine";
 
 const FRESHNESS_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -174,9 +176,13 @@ export async function POST(request: Request) {
       });
     }
 
-    // Proactively scan silos for SERP Intent-Shift events (Clicks ↓ + Impressions ↑ + Pos dip/regain),
-    // search Google News for external causes, and auto-create project Alerts + timeline notes!
-    const intentShifts = await detectAndAlertSiloIntentShifts(user, site.id).catch(() => []);
+    // Run built-in multi-horizon (7d/28d/90d) anomaly, intent-shift, and opportunity detection
+    // silently under the hood so native Insights cards & Alerts cards stay continuously up to date!
+    const [intentShifts] = await Promise.all([
+      detectAndAlertSiloIntentShifts(user, site.id).catch(() => []),
+      getMultiHorizonAnomalyRadar(user, site.id).catch(() => null),
+      detectAndPersistSiteOpportunities(user, site.id, 28).catch(() => null),
+    ]);
 
     return NextResponse.json({
       synced: refreshed || intentShifts.some((s) => s.alertCreated),

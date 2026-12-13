@@ -2,9 +2,7 @@ import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getPortfolioSummary } from "@/lib/semantic/queries";
 import { getSiteAll12Insights } from "@/lib/semantic/insights";
-import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
 import { Insights12Grid } from "@/components/Insights12Grid";
-import { MultiHorizonAnomalyRadar } from "@/components/insights/MultiHorizonAnomalyRadar";
 
 export default async function InsightsPage({
   searchParams,
@@ -26,10 +24,7 @@ export default async function InsightsPage({
     );
   }
 
-  const [insights, radar] = await Promise.all([
-    getSiteAll12Insights(user, selectedSite.siteId),
-    getMultiHorizonAnomalyRadar(user, selectedSite.siteId),
-  ]);
+  const insights = await getSiteAll12Insights(user, selectedSite.siteId);
 
   return (
     <div className="space-y-5">
@@ -60,8 +55,6 @@ export default async function InsightsPage({
           ))}
         </div>
       </div>
-
-      <MultiHorizonAnomalyRadar data={radar} />
 
       <Insights12Grid data={insights} />
     </div>

@@ -16,6 +16,9 @@ export async function POST(request: Request) {
       ollamaApiKey?: string;
       templateFile?: UploadedTemplate | null;
       history?: Array<{ role: "user" | "assistant"; content: string }>;
+      alertId?: string;
+      opportunityId?: string;
+      moduleContext?: string;
     };
 
     if (!body.siteId || !body.question?.trim()) {
@@ -36,6 +39,9 @@ export async function POST(request: Request) {
       ollamaApiKey: body.ollamaApiKey,
       templateFile: body.templateFile,
       history: body.history,
+      alertId: body.alertId,
+      opportunityId: body.opportunityId,
+      moduleContext: body.moduleContext,
     });
 
     await recordAuditEvent({

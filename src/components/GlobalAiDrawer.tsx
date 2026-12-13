@@ -18,8 +18,6 @@ import {
   Send,
   Settings2,
   Sparkles,
-  TrendingDown,
-  TrendingUp,
   X,
 } from "lucide-react";
 
@@ -65,46 +63,30 @@ interface WebRcaResult {
   }>;
 }
 
-interface DiagnosedAnomaly {
-  code: string;
-  title: string;
-  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+interface TestedHypothesis {
+  hypothesis: string;
+  category: string;
+  verdict: "SUPPORTED" | "PARTIAL" | "REFUTED" | "INCONCLUSIVE";
   confidence: "High" | "Medium" | "Low";
-  whatChanged: string;
-  whyItHappened: string;
-  evidencePoints: string[];
-  recommendedActions: string[];
-  externalContext?: Array<{ title: string; source: string; url: string }>;
+  supportingEvidence: string[];
+  contradictingEvidence: string[];
 }
 
-interface SiteAnomalyDiagnosis {
-  headlineVerdict: string;
-  primaryPattern: string;
-  corroboration: {
-    gscClicksDeltaPct: number;
-    ga4SessionsDeltaPct: number | null;
-    bingClicksDeltaPct: number | null;
-    interpretation: string;
-  };
-  topDecliningPages: Array<{
-    pageUrl: string;
-    clicks: number;
-    previousClicks: number;
-    lostClicks: number;
-    deltaPct: number;
-    position: number;
-    shareOfDropPct: number;
-  }>;
-  topDecliningQueries: Array<{
-    query: string;
-    clicks: number;
-    previousClicks: number;
-    lostClicks: number;
-    deltaPct: number;
-    position: number;
-  }>;
-  anomalies: DiagnosedAnomaly[];
-  alertsAutoCreated: number;
+interface HypothesisRcaReport {
+  subject: string;
+  strongestExplanation: string;
+  isInconclusive: boolean;
+  platformIssueRuledOut: boolean;
+  crossInsightConnections: string[];
+  hypotheses: TestedHypothesis[];
+  recommendedActions: string[];
+  verificationPlan: string;
+}
+
+interface PlatformHealthFinding {
+  healthy: boolean;
+  syncStatus: string;
+  issues: Array<{ code: string; severity: string; summary: string; detail: string }>;
 }
 
 interface ChatMessage {
@@ -117,14 +99,17 @@ interface ChatMessage {
   executionPlan?: ExecutionStep[];
   webRca?: WebRcaResult | null;
   populatedTable?: PopulatedTable | null;
-  diagnosis?: SiteAnomalyDiagnosis | null;
+  hypothesisRca?: HypothesisRcaReport | null;
+  platformHealth?: PlatformHealthFinding | null;
+  suggestedFollowUps?: string[];
+  isConversationalMeta?: boolean;
 }
 
 const QUICK_PROMPTS = [
-  "Why did traffic change? Run a full Root Cause Analysis across GSC, GA4, Bing & Google Updates",
-  "Which exact pages & queries caused the biggest click drops and how do we recover them?",
-  "Check for SERP intent shifts, CTR compression (AI Overviews), or ranking displacement",
-  "Summarize AI crawler activity & AI-referred sessions across ChatGPT, Claude & Perplexity",
+  "Why did traffic move recently? Give me the plain-English breakdown",
+  "Which pages dropped the most and need a content refresh?",
+  "What should our SEO team prioritize first today?",
+  "Draft a short client-ready update explaining this month's performance",
 ];
 
 /** Clean inline markdown renderer (bold + inline code) — zero raw `**` or `` ` `` clutter */
@@ -196,11 +181,11 @@ function FormattedProse({ text }: { text: string }) {
   );
 }
 
-function severityStyles(sev: DiagnosedAnomaly["severity"]) {
-  if (sev === "CRITICAL") return "bg-rose-50 text-rose-800 border-rose-200";
-  if (sev === "HIGH") return "bg-amber-50 text-amber-900 border-amber-200";
-  if (sev === "MEDIUM") return "bg-indigo-50 text-indigo-800 border-indigo-200";
-  return "bg-emerald-50 text-emerald-800 border-emerald-200";
+function verdictBadge(verdict: TestedHypothesis["verdict"]) {
+  if (verdict === "SUPPORTED") return "bg-emerald-50 text-emerald-800 border-emerald-200";
+  if (verdict === "PARTIAL") return "bg-amber-50 text-amber-900 border-amber-200";
+  if (verdict === "REFUTED") return "bg-slate-100 text-slate-500 border-slate-200";
+  return "bg-indigo-50 text-indigo-800 border-indigo-200";
 }
 
 export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
@@ -217,7 +202,7 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
 
   const [showSettings, setShowSettings] = useState(false);
   const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
-  const [ollamaModel, setOllamaModel] = useState("llama3.1");
+  const [ollamaModel, setOllamaModel] = useState("qwen2.5:3b");
   const [ollamaApiKey, setOllamaApiKey] = useState("");
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [ollamaStatus, setOllamaStatus] = useState<"unknown" | "checking" | "online" | "offline">("unknown");
@@ -249,9 +234,35 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
         setOpen((v) => !v);
       }
     }
+    function onExternalOpen(e: Event) {
+      const detail = (
+        e as CustomEvent<{
+          siteId?: string;
+          question?: string;
+          alertId?: string;
+          opportunityId?: string;
+          moduleContext?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      setOpen(true);
+      if (detail.siteId) setSelectedSiteId(detail.siteId);
+      if (detail.question) {
+        void sendQuestion(detail.question, {
+          siteIdOverride: detail.siteId,
+          alertId: detail.alertId,
+          opportunityId: detail.opportunityId,
+          moduleContext: detail.moduleContext,
+        });
+      }
+    }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("vyuh:open-ai", onExternalOpen);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("vyuh:open-ai", onExternalOpen);
+    };
+  });
 
   async function testOllamaConnection() {
     setOllamaStatus("checking");
@@ -305,9 +316,18 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
     e.target.value = "";
   }
 
-  async function sendQuestion(promptOverride?: string) {
+  async function sendQuestion(
+    promptOverride?: string,
+    ctx?: {
+      siteIdOverride?: string;
+      alertId?: string;
+      opportunityId?: string;
+      moduleContext?: string;
+    }
+  ) {
     const q = (promptOverride ?? input).trim();
-    if (!q || !selectedSiteId || loading) return;
+    const targetSiteId = ctx?.siteIdOverride ?? selectedSiteId;
+    if (!q || !targetSiteId || loading) return;
 
     const attached = templateFile;
     const userMsg: ChatMessage = {
@@ -328,12 +348,15 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          siteId: selectedSiteId,
+          siteId: targetSiteId,
           question: q,
           ollamaUrl,
           ollamaModel,
           ollamaApiKey: ollamaApiKey || undefined,
           templateFile: attached,
+          alertId: ctx?.alertId,
+          opportunityId: ctx?.opportunityId,
+          moduleContext: ctx?.moduleContext,
           history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content })),
         }),
       });
@@ -344,7 +367,10 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
         executionPlan?: ExecutionStep[];
         webRca?: WebRcaResult | null;
         populatedTable?: PopulatedTable | null;
-        diagnosis?: SiteAnomalyDiagnosis | null;
+        hypothesisRca?: HypothesisRcaReport | null;
+        platformHealth?: PlatformHealthFinding | null;
+        suggestedFollowUps?: string[];
+        isConversationalMeta?: boolean;
         error?: string;
       };
 
@@ -353,13 +379,16 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
         {
           id: `a-${Date.now()}`,
           role: "assistant",
-          content: json.answer ?? json.error ?? "Unable to generate diagnosis.",
+          content: json.answer ?? json.error ?? "Unable to generate investigation.",
           mode: json.mode,
           model: json.model,
           executionPlan: json.executionPlan,
           webRca: json.webRca,
           populatedTable: json.populatedTable,
-          diagnosis: json.diagnosis,
+          hypothesisRca: json.hypothesisRca,
+          platformHealth: json.platformHealth,
+          suggestedFollowUps: json.suggestedFollowUps,
+          isConversationalMeta: json.isConversationalMeta,
         },
       ]);
       if (json.mode === "LOCAL_LLM") setOllamaStatus("online");
@@ -649,80 +678,77 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                         <FormattedProse text={m.content} />
                       </div>
 
-                      {/* 2. Collapsible Supporting RCA Diagnosis Cards (available on demand, never hijacking specific questions) */}
-                      {m.diagnosis && m.diagnosis.anomalies.length > 0 && (
+                      {/* 1b. Interactive Follow-up Chips for natural human back-and-forth */}
+                      {m.suggestedFollowUps && m.suggestedFollowUps.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {m.suggestedFollowUps.map((fq, fi) => (
+                            <button
+                              key={fi}
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void sendQuestion(fq)}
+                              className="text-left text-[11px] px-2.5 py-1.5 rounded-full bg-white border border-teal-200 text-teal-800 hover:bg-teal-50 hover:border-teal-400 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              {fq}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 2. Collapsible Hypothesis-Tested RCA & Platform Health Check */}
+                      {m.hypothesisRca && !m.isConversationalMeta && (
                         <details className="group rounded-xl border border-slate-200 bg-white overflow-hidden">
                           <summary className="px-3.5 py-2.5 bg-slate-50/80 text-xs font-semibold text-slate-700 cursor-pointer flex items-center justify-between select-none hover:bg-slate-100/80">
                             <span className="inline-flex items-center gap-1.5">
-                              <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                              Supporting Site-Wide RCA &amp; Cross-Platform Corroboration (
-                              {m.diagnosis.anomalies.length} finding
-                              {m.diagnosis.anomalies.length === 1 ? "" : "s"})
+                              <AlertTriangle className="h-3.5 w-3.5 text-teal-600" />
+                              Hypothesis Testing &amp; Platform Health ({m.hypothesisRca.hypotheses.length} hypotheses tested)
                             </span>
                             <span className="text-[10px] text-teal-700 font-medium">
-                              Expand details
+                              Expand evidence
                             </span>
                           </summary>
 
-                          <div className="p-3.5 space-y-3 border-t border-slate-200">
-                            {/* Cross-Platform Corroboration Strip */}
-                            <div className="grid grid-cols-3 gap-2">
-                              <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                                <div className="text-[10px] text-slate-500">GSC Clicks</div>
-                                <div
-                                  className={`text-sm font-bold tabular-nums inline-flex items-center gap-1 ${
-                                    m.diagnosis.corroboration.gscClicksDeltaPct >= 0
-                                      ? "text-emerald-700"
-                                      : "text-rose-700"
-                                  }`}
-                                >
-                                  {m.diagnosis.corroboration.gscClicksDeltaPct >= 0 ? (
-                                    <TrendingUp className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <TrendingDown className="h-3.5 w-3.5" />
-                                  )}
-                                  {m.diagnosis.corroboration.gscClicksDeltaPct >= 0 ? "+" : ""}
-                                  {m.diagnosis.corroboration.gscClicksDeltaPct}%
-                                </div>
-                              </div>
-                              <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                                <div className="text-[10px] text-slate-500">GA4 Sessions</div>
-                                <div className="text-sm font-bold tabular-nums text-slate-800">
-                                  {m.diagnosis.corroboration.ga4SessionsDeltaPct !== null
-                                    ? `${
-                                        m.diagnosis.corroboration.ga4SessionsDeltaPct >= 0 ? "+" : ""
-                                      }${m.diagnosis.corroboration.ga4SessionsDeltaPct}%`
-                                    : "N/A"}
-                                </div>
-                              </div>
-                              <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                                <div className="text-[10px] text-slate-500">Bing Clicks</div>
-                                <div className="text-sm font-bold tabular-nums text-slate-800">
-                                  {m.diagnosis.corroboration.bingClicksDeltaPct !== null
-                                    ? `${
-                                        m.diagnosis.corroboration.bingClicksDeltaPct >= 0 ? "+" : ""
-                                      }${m.diagnosis.corroboration.bingClicksDeltaPct}%`
-                                    : "N/A"}
-                                </div>
-                              </div>
-                            </div>
-
-                            {m.diagnosis.anomalies.map((anom, idx) => (
+                          <div className="p-3.5 space-y-2.5 border-t border-slate-200 text-xs">
+                            {m.platformHealth && (
                               <div
-                                key={idx}
-                                className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-1.5 text-xs"
+                                className={`p-2 rounded-lg border text-[11px] ${
+                                  m.platformHealth.healthy
+                                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                                    : "bg-rose-50 border-rose-200 text-rose-900"
+                                }`}
                               >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-bold text-slate-900">{anom.title}</span>
+                                <strong>Platform Health:</strong>{" "}
+                                {m.platformHealth.healthy
+                                  ? `Healthy (${m.platformHealth.syncStatus}) — ruled out VYUH sync failure.`
+                                  : m.platformHealth.issues.map((i) => i.summary).join(" · ")}
+                              </div>
+                            )}
+
+                            {m.hypothesisRca.hypotheses.map((h, hi) => (
+                              <div
+                                key={hi}
+                                className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-900">{h.hypothesis}</span>
                                   <span
-                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${severityStyles(
-                                      anom.severity
+                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${verdictBadge(
+                                      h.verdict
                                     )}`}
                                   >
-                                    {anom.severity}
+                                    {h.verdict}
                                   </span>
                                 </div>
-                                <p className="text-slate-700 leading-relaxed">{anom.whyItHappened}</p>
+                                {h.supportingEvidence.length > 0 && (
+                                  <div className="text-[11px] text-emerald-800">
+                                    ✓ {h.supportingEvidence.join(" ")}
+                                  </div>
+                                )}
+                                {h.contradictingEvidence.length > 0 && (
+                                  <div className="text-[11px] text-slate-500">
+                                    ✗ {h.contradictingEvidence.join(" ")}
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -730,7 +756,8 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                       )}
 
                       {/* 3. Live Internet & Google News RCA Links */}
-                      {m.webRca &&
+                      {!m.isConversationalMeta &&
+                        m.webRca &&
                         (m.webRca.googleIncidents.length > 0 ||
                           (m.webRca.googleNewsEvents?.length ?? 0) > 0) && (
                           <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1.5 text-[11px]">
@@ -836,7 +863,7 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                             ) : (
                               <ChevronDown className="h-3 w-3" />
                             )}
-                            Analyzed {m.executionPlan.length} live sources ({m.mode === "LOCAL_LLM" ? `Ollama ${m.model}` : "O+ RCA Engine"})
+                            Analyzed {m.executionPlan.length} live sources ({m.mode === "LOCAL_LLM" ? `VYUH AI (${m.model})` : "VYUH Data-First Engine"})
                           </button>
                           {expandedTraceId === m.id && (
                             <div className="mt-1.5 rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-[11px]">

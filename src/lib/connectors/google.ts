@@ -597,3 +597,97 @@ export async function syncLiveGa4ForSite(params: {
     landingPagesSynced: landingRecords.length,
   };
 }
+
+/**
+ * Official Google Search Console Generative AI Search Performance (scope=generativeAi).
+ * Supported dimensions: date, page, country, device. (No query or average position breakdown.)
+ * Fails gracefully with `{ available: false, reason }` if the property or API version
+ * does not expose `scope=generativeAi` yet, without ever breaking standard GSC sync.
+ */
+export async function syncLiveGscGenerativeAiForSite(params: {
+  siteId: string;
+  connectionId: string;
+  gscProperty: string;
+  days?: number;
+}): Promise<{ available: boolean; upsertedRows: number; reason?: string }> {
+  const accessToken = await getFreshGoogleAccessToken(params.connectionId);
+  const days = Math.min(params.days ?? 90, 365);
+  const startDate = isoDateDaysAgo(days + 2);
+  const endDate = isoDateDaysAgo(1);
+
+  const encoded = encodeURIComponent(params.gscProperty);
+  const url = `https://www.googleapis.com/webmasters/v3/sites/${encoded}/searchAnalytics/query`;
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        startDate,
+        endDate,
+        dimensions: ["date", "page"],
+        scope: "generativeAi",
+        rowLimit: 5000,
+      }),
+    });
+
+    if (!res.ok) {
+      const errTxt = await res.text();
+      return {
+        available: false,
+        upsertedRows: 0,
+        reason: `GSC scope=generativeAi returned HTTP ${res.status}: ${errTxt.slice(0, 140)}`,
+      };
+    }
+
+    const json = (await res.json()) as {
+      rows?: Array<{
+        keys: string[];
+        clicks: number;
+        impressions: number;
+        ctr?: number;
+      }>;
+    };
+
+    const rows = (json.rows ?? []).map((r) => {
+      const clicks = Math.round(r.clicks ?? 0);
+      const impressions = Math.round(r.impressions ?? 0);
+      return {
+        siteId: params.siteId,
+        date: r.keys[0],
+        pageUrl: r.keys[1] || "ALL",
+        country: "ALL",
+        device: "ALL",
+        searchType: "WEB",
+        clicks,
+        impressions,
+        ctr: typeof r.ctr === "number" ? r.ctr : impressions > 0 ? clicks / impressions : 0,
+        sourceConnectionId: params.connectionId,
+      };
+    });
+
+    if (rows.length > 0) {
+      const dates = Array.from(new Set(rows.map((r) => r.date)));
+      await prisma.$transaction([
+        prisma.gscGenerativeAiDailyFact.deleteMany({
+          where: { siteId: params.siteId, date: { in: dates } },
+        }),
+        prisma.gscGenerativeAiDailyFact.createMany({
+          data: rows,
+          skipDuplicates: true,
+        }),
+      ]);
+    }
+
+    return { available: true, upsertedRows: rows.length };
+  } catch (err) {
+    return {
+      available: false,
+      upsertedRows: 0,
+      reason: err instanceof Error ? err.message : "GSC scope=generativeAi unavailable",
+    };
+  }
+}
