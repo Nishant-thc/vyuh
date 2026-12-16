@@ -19,8 +19,9 @@ export async function GET(request: Request) {
     );
   }
 
+  // Use pure alphanumeric/underscore state (no colons) so Bing's OAuth parser never rejects it
   const nonce = crypto.randomBytes(16).toString("hex");
-  const state = `${chainNext}:${gscCount}:${ga4Count}:${nonce}`;
+  const state = `${chainNext}_${gscCount || "0"}_${ga4Count || "0"}_${nonce}`;
   const cookieStore = await cookies();
   cookieStore.set("o_plus_bing_oauth_state", state, {
     httpOnly: true,

@@ -150,6 +150,7 @@ export default async function ConnectSourcesPage({
         googleConfigured={isGoogleOAuthConfigured()}
         bingSiteCount={allBing.length}
         cloudflareZoneCount={allCfZones.length}
+        autoOpenBing={sp.next === "bing"}
         autoOpenCloudflare={sp.next === "cloudflare"}
         sites={sites.map((s) => ({
           id: s.id,

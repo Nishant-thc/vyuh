@@ -143,8 +143,15 @@ export async function GET(request: Request) {
       },
     });
 
-    // Chained 1-flow onboarding: Google (GSC + GA4) -> Bing Webmaster -> Cloudflare
-    if (isChainedFlow && isBingOAuthConfigured()) {
+    // Only auto-redirect into Bing OAuth during sign-up when BING_OAUTH_VERIFIED=true is explicitly enabled
+    // (prevents unapproved/disabled Bing OAuth apps from trapping new users on Bing's error page).
+    // Otherwise land cleanly on /connect with Google connected and the Bing quick-connect card opened!
+    const bingAutoChainEnabled =
+      isChainedFlow &&
+      isBingOAuthConfigured() &&
+      process.env.BING_OAUTH_VERIFIED === "true";
+
+    if (bingAutoChainEnabled) {
       const existingBing = await prisma.sourceConnection.findFirst({
         where: { orgId: activeUser.orgId, provider: "BING", status: "CONNECTED" },
       });
@@ -157,7 +164,7 @@ export async function GET(request: Request) {
 
     return NextResponse.redirect(
       `${baseUrl}/connect?google=connected&gsc=${props.gscSites.length}&ga4=${props.ga4Properties.length}${
-        isChainedFlow ? "&next=cloudflare" : ""
+        isChainedFlow ? "&next=bing" : ""
       }`
     );
   } catch (err) {

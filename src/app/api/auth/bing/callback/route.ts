@@ -22,9 +22,10 @@ export async function GET(request: Request) {
   const expectedState = cookieStore.get("o_plus_bing_oauth_state")?.value;
   cookieStore.delete("o_plus_bing_oauth_state");
 
-  const [chainNext, gscCount, ga4Count] = (state ?? expectedState ?? "").split(":");
+  const [chainNext, gscCount, ga4Count] = (state ?? expectedState ?? "").split(/[:_]/);
   const isChainedCf = chainNext === "cf";
-  const googleParams = gscCount ? `&google=connected&gsc=${gscCount}&ga4=${ga4Count || "0"}` : "";
+  const googleParams =
+    gscCount && gscCount !== "0" ? `&google=connected&gsc=${gscCount}&ga4=${ga4Count || "0"}` : "";
 
   if (error) {
     // Graceful skip if user cancels Bing during chained sign-up — continue to Cloudflare/Connect!

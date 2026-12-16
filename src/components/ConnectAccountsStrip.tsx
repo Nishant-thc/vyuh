@@ -26,6 +26,7 @@ export function ConnectAccountsStrip({
   bingSiteCount,
   cloudflareZoneCount,
   sites,
+  autoOpenBing = false,
   autoOpenCloudflare = false,
 }: {
   googleAccounts: ConnectedAccountCard[];
@@ -33,6 +34,7 @@ export function ConnectAccountsStrip({
   bingSiteCount: number;
   cloudflareZoneCount: number;
   sites: Array<{ id: string; clientName: string; gscProperty: string }>;
+  autoOpenBing?: boolean;
   autoOpenCloudflare?: boolean;
 }) {
   const router = useRouter();
@@ -40,7 +42,7 @@ export function ConnectAccountsStrip({
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [showBingKey, setShowBingKey] = useState(false);
+  const [showBingKey, setShowBingKey] = useState(autoOpenBing && bingSiteCount === 0);
   const [bingKey, setBingKey] = useState("");
 
   const [cfMode, setCfMode] = useState<"closed" | "token" | "invite">(
@@ -144,41 +146,51 @@ export function ConnectAccountsStrip({
             </p>
 
             {showBingKey && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setError(null);
-                  setBanner(null);
-                  startTransition(async () => {
-                    try {
-                      const res = await connectBingApiKeyAction(bingKey);
-                      setBingKey("");
-                      setShowBingKey(false);
-                      setBanner(`Bing connected! Found ${res.sites.length} site(s).`);
-                      router.refresh();
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : "Bing API key failed");
-                    }
-                  });
-                }}
-                className="flex gap-1.5 pt-1"
-              >
-                <input
-                  type="password"
-                  required
-                  value={bingKey}
-                  onChange={(e) => setBingKey(e.target.value)}
-                  placeholder="Paste Bing API key..."
-                  className="flex-1 text-xs border border-slate-200 rounded-lg px-2.5 py-1.5"
-                />
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="px-3 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer disabled:opacity-50"
+              <div className="space-y-1.5 pt-1">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setError(null);
+                    setBanner(null);
+                    startTransition(async () => {
+                      try {
+                        const res = await connectBingApiKeyAction(bingKey);
+                        setBingKey("");
+                        setShowBingKey(false);
+                        setBanner(`Bing connected! Found ${res.sites.length} site(s).`);
+                        router.refresh();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : "Bing API key failed");
+                      }
+                    });
+                  }}
+                  className="flex gap-1.5"
                 >
-                  Save
-                </button>
-              </form>
+                  <input
+                    type="password"
+                    required
+                    value={bingKey}
+                    onChange={(e) => setBingKey(e.target.value)}
+                    placeholder="Paste Bing Webmaster API key..."
+                    className="flex-1 text-xs border border-slate-200 rounded-lg px-2.5 py-1.5"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isPending}
+                    className="px-3 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 cursor-pointer disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </form>
+                <a
+                  href="https://www.bing.com/webmasters/settings/apiaccess"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[10px] text-teal-700 hover:underline"
+                >
+                  Copy your Bing Webmaster API key in 1 click <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              </div>
             )}
           </div>
 

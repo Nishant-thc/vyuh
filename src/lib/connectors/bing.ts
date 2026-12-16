@@ -19,12 +19,12 @@ export function getBingRedirectUri(): string {
 export function buildBingAuthUrl(state: string, redirectUri?: string): string {
   const params = new URLSearchParams({
     response_type: "code",
-    client_id: process.env.BING_CLIENT_ID ?? "",
+    client_id: (process.env.BING_CLIENT_ID ?? "").trim(),
     redirect_uri: redirectUri ?? getBingRedirectUri(),
     scope: "webmaster.manage",
     state,
   });
-  return `https://www.bing.com/webmasters/oauth/authorize?${params.toString()}`;
+  return `https://www.bing.com/webmasters/OAuth/authorize?${params.toString()}`;
 }
 
 export async function exchangeBingOAuthCode(
@@ -35,13 +35,13 @@ export async function exchangeBingOAuthCode(
   refreshToken: string | null;
   expiresIn: number;
 }> {
-  const res = await fetch("https://www.bing.com/webmasters/oauth/token", {
+  const res = await fetch("https://www.bing.com/webmasters/OAuth/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       code,
-      client_id: process.env.BING_CLIENT_ID ?? "",
-      client_secret: process.env.BING_CLIENT_SECRET ?? "",
+      client_id: (process.env.BING_CLIENT_ID ?? "").trim(),
+      client_secret: (process.env.BING_CLIENT_SECRET ?? "").trim(),
       redirect_uri: redirectUri ?? getBingRedirectUri(),
       grant_type: "authorization_code",
     }),
