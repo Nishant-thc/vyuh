@@ -15,6 +15,7 @@
  */
 
 import crypto from "crypto";
+import nodemailer from "nodemailer";
 import { prisma } from "@/lib/db";
 import {
   assertActiveUser,
@@ -38,7 +39,7 @@ import { formatDeltaPercent, formatNumber, formatPercent, formatPosition } from 
 
 export interface EmailSendResult {
   sent: boolean;
-  provider: "resend" | "mailto_fallback";
+  provider: "gmail_smtp" | "resend" | "mailto_fallback";
   messageId?: string;
   blockedByCloudflareAccess: boolean;
   error?: string;
@@ -66,15 +67,51 @@ export async function sendTransactionalEmail(
   const fetchFn = opts.fetchFn ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 8000;
 
+  const gmailUser = env.GMAIL_USER?.trim();
+  const gmailPass = env.GMAIL_APP_PASSWORD?.replace(/\s+/g, "").trim();
+  if (gmailUser && gmailPass) {
+    const from = env.EMAIL_FROM?.trim() || `VYUH SEO Hub <${gmailUser}>`;
+    const recipients = Array.isArray(payload.to) ? payload.to : [payload.to];
+    try {
+      const transporter = nodemailer.createTransport({
+        service: "gmail",
+        auth: { user: gmailUser, pass: gmailPass },
+      });
+      const info = await transporter.sendMail({
+        from,
+        to: recipients.join(", "),
+        subject: payload.subject,
+        text: payload.text,
+        ...(payload.html ? { html: payload.html } : {}),
+      });
+      return {
+        sent: true,
+        provider: "gmail_smtp",
+        messageId: info.messageId,
+        blockedByCloudflareAccess: false,
+      };
+    } catch (err) {
+      return {
+        sent: false,
+        provider: "gmail_smtp",
+        blockedByCloudflareAccess: false,
+        error: err instanceof Error ? err.message : "Gmail SMTP delivery failed",
+        remediation: [
+          "Verify GMAIL_USER and GMAIL_APP_PASSWORD (16-char Google App Password with 2-Step Verification enabled) in .env / Vercel.",
+        ],
+      };
+    }
+  }
+
   const resendKey = env.RESEND_API_KEY?.trim();
   if (!resendKey) {
     return {
       sent: false,
       provider: "mailto_fallback",
       blockedByCloudflareAccess: false,
-      error: "RESEND_API_KEY is not configured; falling back to mailto/direct link.",
+      error: "Neither GMAIL_USER/GMAIL_APP_PASSWORD nor RESEND_API_KEY is configured; falling back to mailto/direct link.",
       remediation: [
-        "Set RESEND_API_KEY and a verified EMAIL_FROM address in .env for direct server-side email delivery.",
+        "Set GMAIL_USER and GMAIL_APP_PASSWORD (16-char Google App Password) OR RESEND_API_KEY in .env / Vercel for direct server-side email delivery.",
       ],
     };
   }
