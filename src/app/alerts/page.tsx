@@ -9,6 +9,8 @@ import { AlertEvidencePanel } from "@/components/AlertEvidencePanel";
 import { formatNumber, formatRelativeTime } from "@/lib/utils";
 import { AlertTriangle, CheckCircle2, Eye, Sparkles } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export default async function AlertsPage() {
   const user = await getCurrentUser();
   const [{ alerts }, authorizedSites, rules] = await Promise.all([
