@@ -4,6 +4,8 @@ import { getCurrentUser } from "@/lib/auth/rbac";
 import { getAlertsAndChanges } from "@/lib/semantic/queries";
 import { updateAlertStatusAction } from "@/app/actions";
 import { AlertRuleBuilder } from "@/components/AlertRuleBuilder";
+import { AlertExplainWhyButton } from "@/components/MetricReasoningPanel";
+import { AlertEvidencePanel } from "@/components/AlertEvidencePanel";
 import { formatNumber, formatRelativeTime } from "@/lib/utils";
 import { AlertTriangle, CheckCircle2, Eye, Sparkles } from "lucide-react";
 
@@ -31,7 +33,8 @@ export default async function AlertsPage() {
           Alerts & Custom Rules
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Standard performance alerts fire on finalised GSC data only. Scoped to your{" "}
+          Standard performance alerts fire on finalised GSC data only, with two-sided reasoning
+          (why each alert is valid vs. false-positive risks). Scoped to your{" "}
           {user.authorizedClientIds.length} authorized client(s).
         </p>
       </div>
@@ -136,6 +139,18 @@ export default async function AlertsPage() {
                       {formatNumber(a.currentValue)}
                     </strong>
                   </span>
+                </div>
+
+                <div className="pt-2 space-y-2">
+                  <AlertEvidencePanel
+                    evidence={a.supportingEvidence}
+                    occurrenceCount={a.occurrenceCount}
+                    defaultExpanded={
+                      a.status === "OPEN" &&
+                      (a.severity === "CRITICAL" || a.severity === "HIGH")
+                    }
+                  />
+                  <AlertExplainWhyButton siteId={a.siteId} metricKey={a.metricKey} />
                 </div>
               </div>
 

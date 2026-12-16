@@ -298,31 +298,39 @@ export async function syncLiveGscForSite(params: {
   const encoded = encodeURIComponent(params.gscProperty);
   const url = `https://www.googleapis.com/webmasters/v3/sites/${encoded}/searchAnalytics/query`;
 
+  // Fetch BOTH finalized and fresh/preliminary GSC data (`dataState: "all"`)
+  // and tag recent rows (`date >= provisionalCutoff`) with `isProvisional: true`
+  // so fresh data is preserved and clearly labeled rather than dropped.
   const [dailyApiRows, queryApiRows, pageApiRows, deviceApiRows, countryApiRows] =
     await Promise.all([
-      fetchGscPaginated(url, accessToken, { startDate, endDate, dimensions: ["date"] }, 600),
       fetchGscPaginated(
         url,
         accessToken,
-        { startDate, endDate, dimensions: ["date", "query"] },
+        { startDate, endDate, dimensions: ["date"], dataState: "all" },
+        600
+      ),
+      fetchGscPaginated(
+        url,
+        accessToken,
+        { startDate, endDate, dimensions: ["date", "query"], dataState: "all" },
         days > 60 ? 50_000 : 25_000
       ),
       fetchGscPaginated(
         url,
         accessToken,
-        { startDate, endDate, dimensions: ["date", "page"] },
+        { startDate, endDate, dimensions: ["date", "page"], dataState: "all" },
         days > 60 ? 25_000 : 10_000
       ),
       fetchGscPaginated(
         url,
         accessToken,
-        { startDate, endDate, dimensions: ["date", "device"] },
+        { startDate, endDate, dimensions: ["date", "device"], dataState: "all" },
         2000
       ),
       fetchGscPaginated(
         url,
         accessToken,
-        { startDate, endDate, dimensions: ["date", "country"] },
+        { startDate, endDate, dimensions: ["date", "country"], dataState: "all" },
         5000
       ),
     ]);

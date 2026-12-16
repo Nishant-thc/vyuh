@@ -24,6 +24,10 @@ import {
   type PlatformHealthFinding,
 } from "@/lib/ai/insights-radar-tools";
 import {
+  explainMetricChange,
+  type MetricChangeExplanation,
+} from "@/lib/semantic/metric-reasoning";
+import {
   populateUploadedTemplate,
   type PopulatedTemplateTable,
   type UploadedTemplate,
@@ -61,6 +65,7 @@ export interface LocalAiAnswer {
   populatedTable: PopulatedTemplateTable | null;
   hypothesisRca: HypothesisRcaReport;
   platformHealth: PlatformHealthFinding;
+  metricReasoning?: MetricChangeExplanation | null;
   suggestedFollowUps: string[];
   isConversationalMeta?: boolean;
 }
@@ -140,6 +145,21 @@ export async function buildSiteEvidenceBundle(
 
   // Consume existing Insights, Radar Alerts, Platform Health, and canonical semantic data
   // (AI NEVER duplicates continuous detection or creates competing alerts!)
+  const qLower = (options?.question ?? "").toLowerCase();
+  const targetMetric = /impression/.test(qLower)
+    ? "impressions"
+    : /\bctr\b|click[- ]through/.test(qLower)
+      ? "ctr"
+      : /position|rank/.test(qLower)
+        ? "weightedPosition"
+        : /session/.test(qLower)
+          ? "sessions"
+          : /key event|conversion/.test(qLower)
+            ? "keyEvents"
+            : /bing/.test(qLower)
+              ? "bingClicks"
+              : "clicks";
+
   const [
     overview,
     striking,
@@ -158,6 +178,7 @@ export async function buildSiteEvidenceBundle(
     focusedAlert,
     focusedInsight,
     portfolio,
+    metricReasoning,
   ] = await Promise.all([
     getSiteOverview(user, siteId, { days: effectiveDays, includeProvisional: false }),
     getStrikingDistanceReport(user, siteId, { days: effectiveDays, limit: 15 }),
@@ -180,6 +201,13 @@ export async function buildSiteEvidenceBundle(
       ? getInsightDetails(user, siteId, options.opportunityId).catch(() => null)
       : Promise.resolve(null),
     getPortfolioSummary(user, { days: effectiveDays, includeProvisional: false }).catch(() => null),
+    explainMetricChange(user, {
+      siteId,
+      metric: targetMetric,
+      days: effectiveDays,
+      includeProvisional: false,
+      topN: 5,
+    }).catch(() => null),
   ]);
 
   executionPlan.push({
@@ -542,6 +570,7 @@ export async function buildSiteEvidenceBundle(
       summary: a.summary,
     })),
     hypothesisRca,
+    metricReasoning,
     agencyPortfolio: portfolio
       ? {
           totalAuthorizedSites: portfolio.sites.length,
@@ -584,6 +613,7 @@ export async function buildSiteEvidenceBundle(
     focusedInsight,
     platformHealth,
     hypothesisRca,
+    metricReasoning,
     executionPlan,
     webRca,
     populatedTable,
@@ -1036,7 +1066,26 @@ function buildDeterministicFallbackAnswer(
     ].join("\n");
   }
 
-  // 12. General traffic / RCA diagnosis — written like a senior SEO strategist
+  // 12. General traffic / RCA diagnosis — uses shared reconciled metricReasoning engine
+  if (bundle.metricReasoning) {
+    const mr = bundle.metricReasoning;
+    const lines = [
+      mr.narrative,
+    ];
+    if (populatedTable) {
+      lines.push(
+        ``,
+        `#### Template Populated`,
+        `- ${populatedTable.notes} (${populatedTable.rows.length} rows ready to export via CSV or Google Sheets below.)`
+      );
+    }
+    lines.push(
+      ``,
+      `Would you like me to zoom into the top contributing page/query, explain another metric (Impressions, CTR, or Position), or draft a short update for the client?`
+    );
+    return lines.join("\n");
+  }
+
   const lines = [
     `Here is what stands out for **${siteName}** (\`${overview.site.hostname}\`) over **${overview.provenance.dateRange}**:`,
     ``,
@@ -1297,11 +1346,12 @@ export async function askLocalLlmAnalyst(params: {
     "- Keep responses concise, natural, and scannable — avoid robotic boilerplate headers.",
     "- End with 1 brief, helpful follow-up question to keep the conversation moving.",
     "STRICT DATA-FIRST RULES:",
-    "1. Use ONLY the verified numbers, URLs, queries, GA4 metrics, Bing metrics, AI crawler metrics, alerts, and live Google Search Status / Web RCA evidence provided in the JSON bundle.",
-    "2. Never invent metrics, traffic numbers, or causes not supported by the evidence.",
-    "3. Stick to official GSC terminology (Top queries, Top pages, Clicks, Impressions, CTR, Position) and official GA4 terminology (Sessions, Active users, Key events, Engagement rate).",
-    "4. Always cite the exact date window and note if any live Google Search update/incident overlapped with a drop.",
-    "5. If the user uploaded a template, confirm the populated rows/columns and highlight the top takeaways.",
+    "1. Whenever a metric increases or decreases, NEVER just report the delta — always provide clear, evidence-backed reasoning structured as: What changed → Why it changed (quantified factor breakdown & ranked drivers from metricReasoning) → Evidence & caveats (correlated alerts/annotations, confidence score, and data caveats) → Recommended next checks.",
+    "2. Use ONLY the verified numbers, URLs, queries, GA4 metrics, Bing metrics, AI crawler metrics, alerts, and live Google Search Status / Web RCA evidence provided in the JSON bundle.",
+    "3. Never invent metrics, traffic numbers, or causes not supported by the evidence.",
+    "4. Stick to official GSC terminology (Top queries, Top pages, Clicks, Impressions, CTR, Position) and official GA4 terminology (Sessions, Active users, Key events, Engagement rate).",
+    "5. Always cite the exact date window and note if any live Google Search update/incident overlapped with a drop.",
+    "6. If the user uploaded a template, confirm the populated rows/columns and highlight the top takeaways.",
   ].join("\n");
 
   const priorTurns = (params.history ?? []).slice(-6).map((m) => ({
@@ -1388,6 +1438,22 @@ export async function askLocalLlmAnalyst(params: {
         platformIssueRuledOut: bundle.hypothesisRca.platformIssueRuledOut,
         recommendedActions: bundle.hypothesisRca.recommendedActions,
       },
+      metricReasoning: bundle.metricReasoning
+        ? {
+            metric: bundle.metricReasoning.metric,
+            summary: bundle.metricReasoning.summary,
+            direction: bundle.metricReasoning.direction,
+            delta: bundle.metricReasoning.delta,
+            pct_change: bundle.metricReasoning.pct_change,
+            confidence: bundle.metricReasoning.confidence,
+            factor_breakdown: bundle.metricReasoning.factor_breakdown,
+            primary_drivers: bundle.metricReasoning.primary_drivers.slice(0, 6),
+            offsetting_drivers: bundle.metricReasoning.offsetting_drivers.slice(0, 3),
+            correlated_events: bundle.metricReasoning.correlated_events.slice(0, 4),
+            caveats: bundle.metricReasoning.caveats,
+            next_steps: bundle.metricReasoning.next_steps,
+          }
+        : null,
       focusedAlert: bundle.focusedAlert,
       focusedInsight: bundle.focusedInsight,
     },
@@ -1429,6 +1495,7 @@ export async function askLocalLlmAnalyst(params: {
         populatedTable: bundle.populatedTable,
         hypothesisRca: bundle.hypothesisRca,
         platformHealth: bundle.platformHealth,
+        metricReasoning: bundle.metricReasoning,
         suggestedFollowUps,
         isConversationalMeta,
       };

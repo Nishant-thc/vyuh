@@ -30,6 +30,14 @@ import {
   getRadarAlerts,
   listClientInsights,
 } from "@/lib/ai/insights-radar-tools";
+import { explainMetricChange } from "@/lib/semantic/metric-reasoning";
+import { getConnectivityStatus } from "@/lib/semantic/connectivity";
+import {
+  ALL_TOOL_SOURCES,
+  getFourToolPortfolioOverview,
+  getFourToolSiteOverview,
+  type ToolSourceKey,
+} from "@/lib/semantic/four-tools";
 
 export interface McpToolDefinition {
   name: string;
@@ -61,11 +69,40 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "get_four_tool_overview",
+    group: "All 4 Tools (GSC · GA4 · Cloudflare · Bing)",
+    accessMode: "READ_ONLY",
+    description:
+      "Retrieve unified, reconciled data across ALL 4 connected SEO & edge tools — Google Search Console (both Finalized AND Fresh/Preliminary dates clearly separated), GA4 (organic & total sessions, users, engagement/bounce, conversions/key events, landing pages), Cloudflare (edge requests, bandwidth, cache hit rate, 2xx/3xx/4xx/5xx status codes, availability, Googlebot/Bingbot/AI bot activity), and Bing Webmaster Tools (clicks, impressions, CTR, position, top queries/pages, crawl/index signals) — for an authorized site or entire authorized portfolio. Always returns all 4 tools with explicit per-tool status without summing incompatible metrics across sources.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        siteId: {
+          type: "string",
+          description:
+            "Optional authorized O+ site ID. Omit to get the portfolio-wide 4-tool overview across all authorized clients.",
+        },
+        days: { type: "number", description: "Lookback window in days (7, 28, 60, 90). Default 28." },
+        sources: {
+          type: "array",
+          items: { type: "string", enum: ["gsc", "ga4", "cloudflare", "bing"] },
+          description:
+            "Sources to include (defaults to all 4: ['gsc', 'ga4', 'cloudflare', 'bing']).",
+        },
+        includePreliminary: {
+          type: "boolean",
+          description:
+            "Include fresh/preliminary GSC dates alongside finalized totals (default true).",
+        },
+      },
+    },
+  },
+  {
     name: "get_search_performance",
     group: "Search performance",
     accessMode: "READ_ONLY",
     description:
-      "Get GSC clicks, impressions, CTR, impression-weighted average position, period comparison, branded split, hidden-term gap and provenance for an authorized site.",
+      "Get GSC clicks, impressions, CTR, impression-weighted average position (both Finalized AND Fresh/Preliminary breakdown), period comparison, branded split, hidden-term gap, provenance, AND unified 4-tool summary across GSC, GA4, Cloudflare, and Bing for an authorized site. Whenever any metric increased or decreased, follow up with explain_metric_change.",
     inputSchema: {
       type: "object",
       required: ["siteId"],
@@ -74,7 +111,12 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         days: { type: "number", description: "Lookback days (default 28)" },
         includeProvisional: {
           type: "boolean",
-          description: "Include latest 3 provisional GSC days (default false)",
+          description: "Include latest 3 provisional GSC days in headline totals (default false; fresh/preliminary days are always returned separately in `preliminary` and `fourTools.gsc.preliminary`).",
+        },
+        sources: {
+          type: "array",
+          items: { type: "string", enum: ["gsc", "ga4", "cloudflare", "bing"] },
+          description: "Tools to include in the companion 4-tool summary (default: ['gsc', 'ga4', 'cloudflare', 'bing']).",
         },
       },
     },
@@ -162,7 +204,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Alerts & changes",
     accessMode: "READ_ONLY",
     description:
-      "Retrieve open/watch/resolved alerts (finalised-data-only) and timeline annotations for authorized sites.",
+      "Retrieve deduplicated open/watch/resolved SEO alerts (finalised-data-only) with full structured supporting evidence AND two-sided reasoning: `validReasoning` (why the alert is valid), `incorrectReasoning` (why the alert may be wrong / false-positive risks), and `validityAssessment` (confidence + concrete verification steps), plus timeline annotations for authorized sites. Whenever explaining an SEO alert, clearly present both Why the alert is valid and Why the alert may be wrong grounded strictly in the returned evidence without fabricating claims.",
     inputSchema: {
       type: "object",
       properties: {
@@ -177,7 +219,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Reporting",
     accessMode: "READ_ONLY",
     description:
-      "Compile a structured, provenance-backed client performance summary across GSC, content decay, technical indexing and alerts.",
+      "Compile a structured, provenance-backed client performance summary across GSC, content decay, technical indexing and alerts. Pair with explain_metric_change so every reported metric shift includes quantified drivers, evidence, caveats, and next checks.",
     inputSchema: {
       type: "object",
       required: ["siteId"],
@@ -302,7 +344,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Insights & Radar",
     accessMode: "READ_ONLY",
     description:
-      "Retrieve existing Radar alerts (open, watch, resolved) detected across 7d, 28d, and 90d horizons for an authorized site.",
+      "Retrieve deduplicated Radar SEO alerts (open, watch, resolved) detected across 7d, 28d, and 90d horizons for an authorized site, including structured `supportingEvidence`, `validReasoning` (why the alert is valid), `incorrectReasoning` (false-positive risks & caveats), and `validityAssessment` (confidence & verification steps). Present both sides when explaining alerts.",
     inputSchema: {
       type: "object",
       required: ["siteId"],
@@ -318,7 +360,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Insights & Radar",
     accessMode: "READ_ONLY",
     description:
-      "Get full baseline vs current evidence, affected URLs/queries, and cross-linked Insights for a specific Radar alertId.",
+      "Get full baseline vs current evidence, affected URLs/queries, `validReasoning` (why the alert is valid), `incorrectReasoning` (why the alert may be wrong / false-positive risks), and `validityAssessment` for a specific Radar alertId. Always present both valid and counter-reasoning strictly grounded in returned data.",
     inputSchema: {
       type: "object",
       required: ["siteId", "alertId"],
@@ -339,6 +381,74 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ["siteId"],
       properties: {
         siteId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "check_connectivity_status",
+    group: "Platform Health",
+    accessMode: "READ_ONLY",
+    description:
+      "Verify live Bing Webmaster, cloud database, Google OAuth, SERP/CrUX, encryption key, and Remote MCP HTTPS/OAuth connectivity. OWNER receives full system & cloud diagnostics; non-OWNER roles receive strictly client-scoped source connectivity for their authorized clients only. Never exposes raw secrets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          enum: ["auto", "system", "client"],
+          description:
+            "Diagnostic scope. 'system' requires OWNER role; 'client' scopes to authorized clients; 'auto' defaults to system for OWNER and client for other roles.",
+        },
+        siteId: {
+          type: "string",
+          description: "Optional authorized O+ site ID for site-level source connectivity.",
+        },
+        clientId: {
+          type: "string",
+          description: "Optional authorized O+ client ID for client-level source connectivity.",
+        },
+      },
+    },
+  },
+  {
+    name: "explain_metric_change",
+    group: "Metric reasoning",
+    accessMode: "READ_ONLY",
+    description:
+      "Explain WHY a metric increased, decreased, or stayed flat vs the baseline period. Returns a reconciled factor breakdown (e.g. demand/impressions vs CTR/ranking), ranked primary & offsetting drivers across queries, pages, buckets, devices, countries, channels, or clients, correlated alerts/annotations/seasonal windows, explicit confidence & data caveats, and a human-readable narrative. Call this whenever reporting a metric change and structure the response as: What changed → Why it changed (quantified drivers) → Evidence & caveats → Recommended next checks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        siteId: {
+          type: "string",
+          description:
+            "O+ site ID from list_authorized_clients. Omit to explain portfolio-level changes across all clients authorized for this user.",
+        },
+        metric: {
+          type: "string",
+          enum: [
+            "clicks",
+            "impressions",
+            "ctr",
+            "weightedPosition",
+            "sessions",
+            "keyEvents",
+            "bingClicks",
+          ],
+          description: "Metric to explain (default: clicks).",
+        },
+        days: {
+          type: "number",
+          description: "Lookback window in days (7, 28, 60, 90). Default 28.",
+        },
+        includeProvisional: {
+          type: "boolean",
+          description: "Include latest 3 provisional GSC days (default false).",
+        },
+        topN: {
+          type: "number",
+          description: "Max drivers per dimension (3–15, default 5).",
+        },
       },
     },
   },
@@ -367,6 +477,30 @@ export const MCP_TOOLS: McpToolDefinition[] = [
 ];
 
 export const MCP_PROMPTS: McpPromptDefinition[] = [
+  {
+    name: "explain_metric_change",
+    title: "Explain Metric Change (AI Reasoning)",
+    description:
+      "Diagnose why a metric increased or decreased with reconciled factor breakdown, ranked drivers, correlated events, caveats, and prioritized next checks.",
+    arguments: [
+      { name: "siteId", description: "O+ site ID (optional for portfolio scope)", required: false },
+      {
+        name: "metric",
+        description: "Metric to explain (clicks, impressions, ctr, weightedPosition, sessions, keyEvents, bingClicks)",
+        required: false,
+      },
+      { name: "days", description: "Lookback window (default 28)", required: false },
+    ],
+  },
+  {
+    name: "triage_seo_alerts",
+    title: "Triage SEO Alerts (Two-Sided Reasoning)",
+    description:
+      "Review triggered SEO alerts and present both Why each alert is valid (supporting signals) and Why it may be wrong (false-positive risks & caveats) with confidence and verification steps.",
+    arguments: [
+      { name: "siteId", description: "O+ site ID (optional for all authorized sites)", required: false },
+    ],
+  },
   {
     name: "seo_performance_review",
     title: "SEO Performance Review",
@@ -425,18 +559,41 @@ export function renderMcpPrompt(
 
   const target = args.clientName || args.siteId || args.clientId || "the target client";
   const days = args.days || "28";
+  const metric = args.metric || "clicks";
+
+  const reasoningRule = `Whenever any metric increases or decreases, do NOT just report the delta — call explain_metric_change and structure your explanation strictly as:
+1. What changed (exact baseline → current values, delta, % change, and date windows)
+2. Why it changed (quantified factor breakdown and top contributing/offsetting drivers)
+3. Evidence & caveats (correlated alerts/annotations/events, confidence score, and explicit data caveats — never fabricate causes)
+4. Recommended next checks (prioritized verification and action steps).`;
+
+  const twoSidedAlertRule = `Whenever explaining any triggered SEO alert (from get_alerts_and_changes, get_radar_alerts, or get_radar_alert_details), ALWAYS present both sides grounded strictly in the returned \`validReasoning\`, \`incorrectReasoning\`, and \`validityAssessment\` fields (never fabricate unsupported claims):
+- Why the alert is valid: concrete supporting signals, quantified impact, and top drivers.
+- Why the alert may be wrong: specific false-positive risks, data caveats, sample size/sync/seasonality/canonical checks.
+- Confidence & Verification Steps: overall confidence (\`high\` | \`medium\` | \`low\`), takeaway, and 1–3 concrete steps to confirm or dismiss the alert.`;
 
   const templates: Record<string, string> = {
-    seo_performance_review: `Analyze the SEO performance of ${target} over the last ${days} finalised days using O+ MCP tools.
+    explain_metric_change: `Explain why ${metric} changed for ${target} over the last ${days} finalised days using O+ MCP tools.
+1. Call list_authorized_clients if you need to confirm the authorized siteId.
+2. Call explain_metric_change (metric="${metric}", days=${days}) and, if needed, get_alerts_and_changes and get_technical_seo for deeper verification.
+3. ${reasoningRule}`,
+    triage_seo_alerts: `Triage open SEO alerts for ${target} using O+ MCP tools.
+1. Call list_authorized_clients if you need to confirm the authorized siteId(s).
+2. Call get_alerts_and_changes (and get_radar_alert_details / get_platform_health_findings when deeper inspection is needed).
+3. ${twoSidedAlertRule}
+4. If an alert should be resolved, dismissed, or annotated, submit it via propose_action so the user can approve it in O+.`,
+    seo_performance_review: `Analyze the SEO performance of ${target} over the last ${days} days across all 4 tools (Google Search Console Finalized + Fresh/Preliminary, GA4, Cloudflare, and Bing) using O+ MCP tools.
 1. Call list_authorized_clients to confirm the authorized siteId.
-2. Call get_search_performance, get_keyword_intelligence, get_page_intelligence, get_technical_seo and get_alerts_and_changes.
-3. Deliver: (a) Performance summary with provenance & provisional-day caveat, (b) Branded vs non-branded comparison, (c) Biggest declines & decaying pages, (d) Technical/indexing blockers, and (e) Prioritized client-ready recommendations.
-4. If you recommend logging an annotation or resolving an alert, use propose_action so the user can approve it in O+.`,
-    monthly_client_reporting: `Draft a client-ready Monthly SEO Report for ${target} using O+ MCP tools (list_authorized_clients, get_report_summary, get_keyword_intelligence). Cite exact date ranges, note that latest 3 provisional GSC days are excluded from headline totals, and separate observed facts from recommendations.`,
-    technical_seo_investigation: `Investigate technical SEO & indexing health for ${target} using get_technical_seo, get_alerts_and_changes and get_page_intelligence. Highlight canonical mismatches, unindexed URLs and their traffic impact.`,
-    content_decay_analysis: `Run a content decay audit for ${target} using get_page_intelligence and get_alerts_and_changes. Rank decaying URLs by lost clicks, identify likely causes from annotations, and propose refresh actions.`,
-    gbp_reputation_analysis: `Analyze Google Business Profile reputation for ${target} using get_gbp_intelligence. Report location ratings, coverage start date, O+ sentiment distribution, rating-sentiment disagreements, top recurring operational themes, and use propose_action (DRAFT_GBP_REPLY) for any suggested review responses.`,
-    brand_serp_visibility_analysis: `Audit brand SERP social visibility for ${target} using get_social_serp. List confirmed official vs candidate profiles needing verification, top-3/top-10 query coverage, and branded queries lacking an owned social result. Remember: SERP-only data, no social engagement metrics.`,
+2. Call get_four_tool_overview (defaulting to all 4 sources: gsc, ga4, cloudflare, bing), explain_metric_change (for clicks and any other materially moved metric), get_keyword_intelligence, get_page_intelligence, get_technical_seo and get_alerts_and_changes.
+3. ${reasoningRule}
+4. ${twoSidedAlertRule}
+5. Deliver: (a) 4-tool summary keeping GSC Finalized vs Fresh/Preliminary, GA4 organic sessions/key events, Cloudflare edge/cache/bots, and Bing clicks cleanly attributed (never summing incompatible metrics), (b) Quantified reasoning for why headline metrics moved, (c) Two-sided triage of open SEO alerts, (d) Technical/indexing blockers, and (e) Prioritized client-ready next checks.
+6. If you recommend logging an annotation or resolving an alert, use propose_action so the user can approve it in O+.`,
+    monthly_client_reporting: `Draft a client-ready Monthly SEO Report for ${target} using O+ MCP tools (list_authorized_clients, get_four_tool_overview, get_report_summary, explain_metric_change, get_keyword_intelligence). Cite exact date ranges, clearly label GSC Finalized vs Fresh/Preliminary dates, present GA4, Cloudflare, and Bing metrics with distinct source attribution, and separate observed facts from recommendations. ${reasoningRule}`,
+    technical_seo_investigation: `Investigate technical SEO & indexing health for ${target} using get_technical_seo, explain_metric_change, get_alerts_and_changes and get_page_intelligence. Highlight canonical mismatches, unindexed URLs and their quantified traffic impact. ${reasoningRule} ${twoSidedAlertRule}`,
+    content_decay_analysis: `Run a content decay audit for ${target} using explain_metric_change, get_page_intelligence and get_alerts_and_changes. Rank decaying URLs by lost clicks and share of total change, correlate with annotations/alerts, state caveats, and propose refresh actions. ${reasoningRule} ${twoSidedAlertRule}`,
+    gbp_reputation_analysis: `Analyze Google Business Profile reputation for ${target} using get_gbp_intelligence. Report location ratings, coverage start date, O+ sentiment distribution, rating-sentiment disagreements, top recurring operational themes, and use propose_action (DRAFT_GBP_REPLY) for any suggested review responses. Always explain drivers behind rating or review-volume shifts with evidence and caveats.`,
+    brand_serp_visibility_analysis: `Audit brand SERP social visibility for ${target} using get_social_serp. List confirmed official vs candidate profiles needing verification, top-3/top-10 query coverage, and branded queries lacking an owned social result. Remember: SERP-only data, no social engagement metrics. Separate observed correlation from causation.`,
   };
 
   return {
@@ -495,26 +652,97 @@ export async function executeMcpTool(
       break;
     }
 
+    case "get_four_tool_overview": {
+      const requestedSources = Array.isArray(args.sources)
+        ? (args.sources.filter((s): s is ToolSourceKey =>
+            ALL_TOOL_SOURCES.includes(s as ToolSourceKey)
+          ) as ToolSourceKey[])
+        : [...ALL_TOOL_SOURCES];
+      const includePreliminary =
+        typeof args.includePreliminary === "boolean" ? args.includePreliminary : true;
+
+      if (siteId) {
+        const access = await assertSiteAccess(user, siteId, "view_analytics");
+        clientId = access.clientId;
+        const fourTools = await getFourToolSiteOverview(user, siteId, {
+          days,
+          sources: requestedSources,
+          includePreliminary,
+        });
+        dateRange = fourTools.dateRange;
+        result = fourTools;
+      } else {
+        const portfolioFourTools = await getFourToolPortfolioOverview(user, {
+          days,
+          sources: requestedSources,
+          includePreliminary,
+        });
+        dateRange = portfolioFourTools.dateRange;
+        result = portfolioFourTools;
+      }
+      break;
+    }
+
     case "get_search_performance": {
       if (!siteId) throw new Error("siteId is required");
       const access = await assertSiteAccess(user, siteId, "view_analytics");
       clientId = access.clientId;
-      const overview = await getSiteOverview(user, siteId, {
-        days,
-        includeProvisional: Boolean(args.includeProvisional),
-      });
+      const requestedSources = Array.isArray(args.sources)
+        ? (args.sources.filter((s): s is ToolSourceKey =>
+            ALL_TOOL_SOURCES.includes(s as ToolSourceKey)
+          ) as ToolSourceKey[])
+        : [...ALL_TOOL_SOURCES];
+      const [overview, fourTools] = await Promise.all([
+        getSiteOverview(user, siteId, {
+          days,
+          includeProvisional: Boolean(args.includeProvisional),
+        }),
+        getFourToolSiteOverview(user, siteId, {
+          days,
+          sources: requestedSources,
+          includePreliminary: true,
+          topLimit: 5,
+        }),
+      ]);
       dateRange = overview.provenance.dateRange;
       result = {
         site: overview.site,
         provenance: overview.provenance,
         current: overview.current,
         previous: overview.previous,
+        preliminary: overview.preliminary,
         deltas: overview.deltas,
         brandedSplit: overview.brandedSplit,
         hiddenTermGap: overview.hiddenTermGap,
         buckets: overview.buckets,
         openAlertsCount: overview.openAlerts.length,
         recentAnnotations: overview.annotations.slice(0, 5),
+        fourTools: {
+          requestedSources: fourTools.requestedSources,
+          gsc: {
+            status: fourTools.gsc.status,
+            dataState: fourTools.gsc.dataState,
+            finalized: fourTools.gsc.finalized,
+            preliminary: fourTools.gsc.preliminary,
+            combined: fourTools.gsc.combined,
+          },
+          ga4: {
+            status: fourTools.ga4.status,
+            metrics: fourTools.ga4.metrics,
+            deltas: fourTools.ga4.deltas,
+          },
+          cloudflare: {
+            status: fourTools.cloudflare.status,
+            metrics: fourTools.cloudflare.metrics,
+            deltas: fourTools.cloudflare.deltas,
+          },
+          bing: {
+            status: fourTools.bing.status,
+            metrics: fourTools.bing.metrics,
+            deltas: fourTools.bing.deltas,
+          },
+          crossToolComparison: fourTools.crossToolComparison,
+        },
       };
       break;
     }
@@ -595,11 +823,12 @@ export async function executeMcpTool(
       if (!siteId) throw new Error("siteId is required");
       const access = await assertSiteAccess(user, siteId, "view_analytics");
       clientId = access.clientId;
-      const [overview, pages, tech, striking] = await Promise.all([
+      const [overview, pages, tech, striking, fourTools] = await Promise.all([
         getSiteOverview(user, siteId, { days, includeProvisional: false }),
         getPageIntelligence(user, siteId, { days, limit: 10 }),
         getTechnicalSeoSummary(user, siteId),
         getStrikingDistanceReport(user, siteId, { days, limit: 10 }),
+        getFourToolSiteOverview(user, siteId, { days, includePreliminary: true, topLimit: 5 }),
       ]);
       dateRange = overview.provenance.dateRange;
       result = {
@@ -607,9 +836,23 @@ export async function executeMcpTool(
         site: overview.site,
         headline: {
           current: overview.current,
+          preliminary: overview.preliminary,
           deltas: overview.deltas,
           brandedSplit: overview.brandedSplit,
           hiddenTermGap: overview.hiddenTermGap,
+        },
+        fourTools: {
+          gsc: {
+            status: fourTools.gsc.status,
+            dataState: fourTools.gsc.dataState,
+            finalized: fourTools.gsc.finalized,
+            preliminary: fourTools.gsc.preliminary,
+            combined: fourTools.gsc.combined,
+          },
+          ga4: fourTools.ga4,
+          cloudflare: fourTools.cloudflare,
+          bing: fourTools.bing,
+          crossToolComparison: fourTools.crossToolComparison,
         },
         topBuckets: overview.buckets.slice(0, 6),
         topDecayingPages: pages.contentDecay.slice(0, 5),
@@ -761,6 +1004,41 @@ export async function executeMcpTool(
       clientId = access.clientId;
       dateRange = "Platform sync telemetry";
       result = await getPlatformHealthFindings(user, siteId);
+      break;
+    }
+
+    case "check_connectivity_status": {
+      const scopeArg =
+        args.scope === "system" || args.scope === "client" || args.scope === "auto"
+          ? args.scope
+          : "auto";
+      if (siteId) {
+        const access = await assertSiteAccess(user, siteId, "view_analytics");
+        clientId = access.clientId;
+      }
+      dateRange = "Live connectivity check";
+      result = await getConnectivityStatus(user, {
+        scope: scopeArg,
+        siteId,
+        clientId,
+      });
+      break;
+    }
+
+    case "explain_metric_change": {
+      if (siteId) {
+        const access = await assertSiteAccess(user, siteId, "view_analytics");
+        clientId = access.clientId;
+      }
+      const explanation = await explainMetricChange(user, {
+        siteId,
+        metric: typeof args.metric === "string" ? args.metric : "clicks",
+        days,
+        includeProvisional: Boolean(args.includeProvisional),
+        topN: typeof args.topN === "number" ? args.topN : 5,
+      });
+      dateRange = explanation.provenance.dateRange;
+      result = explanation;
       break;
     }
 

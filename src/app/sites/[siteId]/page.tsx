@@ -8,7 +8,11 @@ import {
 } from "@/lib/semantic/queries";
 import { getSiteAll12Insights } from "@/lib/semantic/insights";
 import { getSiteDimensions } from "@/lib/semantic/analytics";
+import { explainMetricChange } from "@/lib/semantic/metric-reasoning";
+import { getFourToolSiteOverview } from "@/lib/semantic/four-tools";
 import { SiteSubNav } from "@/components/SiteSubNav";
+import { SiteKpiReasoningBoard } from "@/components/MetricReasoningPanel";
+import { FourToolDashboard } from "@/components/FourToolDashboard";
 import { TrendChart } from "@/components/TrendChart";
 import { CardExportButtons } from "@/components/CardExportButtons";
 import {
@@ -52,9 +56,19 @@ export default async function SiteWorkspacePage({
   let pages;
   let insights;
   let dimensions;
+  let initialClicksReasoning;
+  let fourTools;
 
   try {
-    [overview, keywords, pages, insights, dimensions] = await Promise.all([
+    [
+      overview,
+      keywords,
+      pages,
+      insights,
+      dimensions,
+      initialClicksReasoning,
+      fourTools,
+    ] = await Promise.all([
       getSiteOverview(user, siteId, {
         days,
         start: sp.start,
@@ -68,6 +82,26 @@ export default async function SiteWorkspacePage({
       getPageIntelligence(user, siteId, { days, limit: 10 }),
       getSiteAll12Insights(user, siteId),
       getSiteDimensions(user, siteId, { days }),
+      explainMetricChange(user, {
+        siteId,
+        metric: "clicks",
+        days,
+        start: sp.start,
+        end: sp.end,
+        compare: sp.compare,
+        compareStart: sp.cStart,
+        compareEnd: sp.cEnd,
+        includeProvisional: false,
+      }),
+      getFourToolSiteOverview(user, siteId, {
+        days,
+        start: sp.start,
+        end: sp.end,
+        compare: sp.compare,
+        compareStart: sp.cStart,
+        compareEnd: sp.cEnd,
+        includePreliminary: true,
+      }),
     ]);
   } catch (err) {
     if (err instanceof AuthorizationError && err.statusCode === 403) {
@@ -159,75 +193,24 @@ export default async function SiteWorkspacePage({
           </span>
         </div>
         <span className="text-amber-700 font-medium">
-          Latest 3 provisional days shaded & excluded from headline totals
+          {overview.preliminary.daysCount > 0
+            ? `${overview.preliminary.daysCount} fresh/preliminary GSC days (${formatNumber(overview.preliminary.clicks)} clicks) shaded on chart & separated from finalized totals`
+            : "All GSC days in window are finalized"}
         </span>
       </div>
 
-      {/* Headline KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Clicks (Finalised)</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tabular-nums">
-              {formatNumber(overview.current.clicks)}
-            </span>
-            <span
-              className={`text-xs font-semibold ${
-                overview.deltas.clicksPct >= 0 ? "text-emerald-700" : "text-rose-700"
-              }`}
-            >
-              {formatDeltaPercent(overview.deltas.clicksPct)}
-            </span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            vs {formatNumber(overview.previous.clicks)} prev
-          </div>
-        </div>
+      {/* Unified All 4 Tools Dashboard (GSC Finalized + Fresh, GA4, Cloudflare, Bing) */}
+      <FourToolDashboard data={fourTools} />
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Impressions</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tabular-nums">
-              {formatNumber(overview.current.impressions)}
-            </span>
-            <span
-              className={`text-xs font-semibold ${
-                overview.deltas.impressionsPct >= 0 ? "text-emerald-700" : "text-rose-700"
-              }`}
-            >
-              {formatDeltaPercent(overview.deltas.impressionsPct)}
-            </span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            vs {formatNumber(overview.previous.impressions)} prev
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Average CTR</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">
-            {formatPercent(overview.current.ctr, 2)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            prev {formatPercent(overview.previous.ctr, 2)}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">
-            Weighted Avg Position (GSC)
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tabular-nums">
-              {formatPosition(overview.current.weightedPosition)}
-            </span>
-            <span className="text-[11px] text-slate-400">Impression-weighted</span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            prev {formatPosition(overview.previous.weightedPosition)}
-          </div>
-        </div>
-      </div>
+      {/* Headline KPIs + Interactive "Explain why" AI Metric Reasoning */}
+      <SiteKpiReasoningBoard
+        siteId={siteId}
+        days={days}
+        current={overview.current}
+        previous={overview.previous}
+        deltas={overview.deltas}
+        initialExplanation={initialClicksReasoning}
+      />
 
       {/* Main Performance Trend */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">

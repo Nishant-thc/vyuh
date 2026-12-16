@@ -497,11 +497,17 @@ export function FriendlyOnboardingWizard({
                                     emailSent: res.emailSentViaProvider,
                                   },
                                 }));
-                                setBanner(
-                                  res.emailSentViaProvider
-                                    ? `Email sent to ${ownerEmails[s.id]} with the pre-selected Cloudflare template!`
-                                    : `Request link created for ${ownerEmails[s.id]}! Click "Send via Email App" or copy the direct client link.`
-                                );
+                                if (res.blockedByCloudflareAccess) {
+                                  setError(
+                                    `Cloudflare Access blocked email dispatch: ${res.deliveryError ?? "Check docs/CLOUDFLARE_ACCESS_GUIDE.md"}`
+                                  );
+                                } else {
+                                  setBanner(
+                                    res.emailSentViaProvider
+                                      ? `Email sent to ${ownerEmails[s.id]} with the pre-selected Cloudflare template!`
+                                      : `Request link created for ${ownerEmails[s.id]}! Click "Send via Email App" or copy the direct client link.${res.deliveryError ? ` (${res.deliveryError})` : ""}`
+                                  );
+                                }
                               } catch (err) {
                                 setError(
                                   err instanceof Error

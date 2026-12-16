@@ -1,15 +1,11 @@
 "use server";
 
-import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { encryptSecret } from "@/lib/crypto";
-import { assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
+import { getCurrentUser } from "@/lib/auth/rbac";
 import { recordAuditEvent } from "@/lib/audit";
-import {
-  buildClientCloudflareInviteMessage,
-  buildCloudflareReadOnlyTemplateUrl,
-} from "@/lib/connectors/cloudflare-template";
+import { dispatchCloudflareAccessRequestEmail } from "@/lib/services/email";
 import {
   syncLiveCloudflareZoneAnalytics,
   verifyCloudflareTokenAndListZones,
@@ -18,9 +14,8 @@ import { normalizeHostname } from "@/lib/connectors/property-matcher";
 
 /**
  * Sends a Cloudflare View-Only Access Request to a property owner's email.
- * Stores a tracked request (using SourceConnection metadata) with a unique
- * `/client-connect/[token]` link so the property owner can submit their
- * read-only Cloudflare token directly—no agency copy-paste required!
+ * Delegates directly to the internal email service (zero loopback HTTP calls)
+ * and generates a public `/client-connect/[token]` link outside interactive login.
  */
 export async function sendCloudflareAccessRequestAction(input: {
   siteId: string;
@@ -28,93 +23,9 @@ export async function sendCloudflareAccessRequestAction(input: {
   ownerName?: string;
 }) {
   const user = await getCurrentUser();
-  const { clientId } = await assertSiteAccess(user, input.siteId, "manage_sources");
-
-  const site = await prisma.site.findUniqueOrThrow({
-    where: { id: input.siteId },
-    include: { client: true },
-  });
-
-  const cleanEmail = input.ownerEmail.trim().toLowerCase();
-  if (!cleanEmail || !cleanEmail.includes("@")) {
-    throw new Error("Please enter a valid property owner email address.");
-  }
-
-  const requestToken = crypto.randomBytes(18).toString("hex");
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005";
-  const clientSubmitUrl = `${baseUrl}/client-connect/${requestToken}`;
-  const cfTemplateUrl = buildCloudflareReadOnlyTemplateUrl(site.client.name);
-
-  // Store tracked pending request in SourceConnection (no schema migration needed!)
-  await prisma.sourceConnection.create({
-    data: {
-      orgId: user.orgId,
-      provider: "CLOUDFLARE_REQUEST",
-      accountEmail: cleanEmail,
-      scopes: "zone:read analytics:read logs:read",
-      status: "NEEDS_RECONNECT", // Represents PENDING owner submission
-      tokenEncryptedRef: requestToken,
-      metadataJson: JSON.stringify({
-        siteId: site.id,
-        clientId,
-        hostname: site.hostname,
-        clientName: site.client.name,
-        ownerName: input.ownerName?.trim() || "",
-        ownerEmail: cleanEmail,
-        requestedBy: user.email,
-        clientSubmitUrl,
-        cfTemplateUrl,
-        sentAt: new Date().toISOString(),
-      }),
-    },
-  });
-
-  // Send real email via Resend if RESEND_API_KEY is configured
-  let emailSentViaProvider = false;
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    const emailBody = `${buildClientCloudflareInviteMessage(site.hostname)}\n\nOnce you create the token, paste it securely here (takes 10 seconds):\n${clientSubmitUrl}`;
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: process.env.EMAIL_FROM || "O+ SEO Hub <onboarding@resend.dev>",
-        to: [cleanEmail],
-        subject: `View-Only Cloudflare Log Access Request for ${site.hostname} (AI Bot & Crawler Insights)`,
-        text: emailBody,
-      }),
-    });
-    emailSentViaProvider = res.ok;
-  }
-
-  await recordAuditEvent({
-    orgId: user.orgId,
-    userId: user.id,
-    clientId,
-    channel: "UI",
-    action: "CLOUDFLARE_ACCESS_REQUEST_SENT",
-    target: site.id,
-    metadata: { ownerEmail: cleanEmail, emailSentViaProvider },
-  });
-
+  const result = await dispatchCloudflareAccessRequestEmail(user, input);
   revalidatePath("/connect");
-
-  const mailtoSubject = encodeURIComponent(
-    `View-Only Cloudflare Log Access Request for ${site.hostname}`
-  );
-  const mailtoBody = encodeURIComponent(
-    `Hi${input.ownerName ? ` ${input.ownerName}` : ""},\n\nTo track how ${site.hostname} performs across AI bots (GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot) and search crawlers, please grant us strictly View-Only Cloudflare log access (zero write permissions).\n\nOpen this 2-step link to create and submit the token securely:\n${clientSubmitUrl}\n\nThank you!`
-  );
-
-  return {
-    requestToken,
-    clientSubmitUrl,
-    emailSentViaProvider,
-    mailtoHref: `mailto:${cleanEmail}?subject=${mailtoSubject}&body=${mailtoBody}`,
-  };
+  return result;
 }
 
 /**
@@ -142,7 +53,14 @@ export async function submitClientCloudflareTokenAction(
     clientId: string;
     hostname: string;
     ownerEmail: string;
+    expiresAt?: string;
   };
+
+  if (meta.expiresAt && new Date(meta.expiresAt) < new Date()) {
+    throw new Error(
+      "This Cloudflare access request link has expired. Ask your SEO team to send a fresh request."
+    );
+  }
 
   const verified = await verifyCloudflareTokenAndListZones(cloudflareToken);
   const targetHost = normalizeHostname(meta.hostname);

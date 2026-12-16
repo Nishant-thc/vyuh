@@ -302,8 +302,24 @@ export async function ingestParsedCrawlerLogs(params: {
   }
 
   for (const s of summaryMap.values()) {
-    await prisma.crawlerLogSummary.create({
-      data: {
+    await prisma.crawlerLogSummary.upsert({
+      where: {
+        siteId_date_botFamily_verified: {
+          siteId: params.siteId,
+          date: s.date,
+          botFamily: s.botFamily,
+          verified: s.verified,
+        },
+      },
+      update: {
+        requests: { increment: s.requests },
+        urlsCrawled: Math.max(s.urls.size, 1),
+        status2xx: { increment: s.s2 },
+        status3xx: { increment: s.s3 },
+        status4xx: { increment: s.s4 },
+        status5xx: { increment: s.s5 },
+      },
+      create: {
         siteId: params.siteId,
         date: s.date,
         botFamily: s.botFamily,

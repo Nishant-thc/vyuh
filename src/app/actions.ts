@@ -5,11 +5,20 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import {
+  AuthorizationError,
   assertClientAccess,
   assertPermission,
   assertSiteAccess,
   getCurrentUser,
 } from "@/lib/auth/rbac";
+import {
+  explainMetricChange,
+  type MetricChangeExplanation,
+} from "@/lib/semantic/metric-reasoning";
+import { getConnectivityStatus } from "@/lib/semantic/connectivity";
+import type { ConnectivityReport } from "@/lib/connectivity";
+import { dispatchClientReportEmail } from "@/lib/services/email";
+import { dedupeDatabaseRecords, type DedupeSummary } from "@/lib/services/dedupe";
 import { recordAuditEvent } from "@/lib/audit";
 import {
   issueUserMcpSession,
@@ -717,4 +726,131 @@ export async function deleteTrackedGroupAction(groupId: string, siteId: string) 
   });
 
   revalidatePath(`/sites/${siteId}/groups`);
+}
+
+export async function explainMetricChangeAction(input: {
+  siteId?: string;
+  metric?: string;
+  days?: number;
+  includeProvisional?: boolean;
+  topN?: number;
+}): Promise<
+  | { ok: true; data: MetricChangeExplanation }
+  | { ok: false; error: string; statusCode: number }
+> {
+  try {
+    const user = await getCurrentUser();
+    const data = await explainMetricChange(user, {
+      siteId: input.siteId,
+      metric: input.metric ?? "clicks",
+      days: input.days ?? 28,
+      includeProvisional: input.includeProvisional ?? false,
+      topN: input.topN ?? 5,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return { ok: false, error: err.message, statusCode: err.statusCode };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Unable to explain metric change.",
+      statusCode: 500,
+    };
+  }
+}
+
+export async function checkConnectivityAction(input: {
+  scope?: "auto" | "system" | "client";
+  siteId?: string;
+  clientId?: string;
+} = {}): Promise<
+  | { ok: true; data: ConnectivityReport }
+  | { ok: false; error: string; statusCode: number }
+> {
+  try {
+    const user = await getCurrentUser();
+    const data = await getConnectivityStatus(user, {
+      scope: input.scope ?? "auto",
+      siteId: input.siteId,
+      clientId: input.clientId,
+    });
+    return { ok: true, data };
+  } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return { ok: false, error: err.message, statusCode: err.statusCode };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Connectivity check failed.",
+      statusCode: 500,
+    };
+  }
+}
+
+export async function sendClientReportEmailAction(input: {
+  reportId: string;
+  recipientEmail: string;
+  recipientName?: string;
+  customNote?: string;
+}) {
+  try {
+    const user = await getCurrentUser();
+    const res = await dispatchClientReportEmail(user, input);
+    revalidatePath("/reports");
+    return { ok: true as const, data: res };
+  } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return { ok: false as const, error: err.message, statusCode: err.statusCode };
+    }
+    return {
+      ok: false as const,
+      error: err instanceof Error ? err.message : "Failed to email client report.",
+      statusCode: 500,
+    };
+  }
+}
+
+export async function runDatabaseDedupeAction(
+  input: { dryRun?: boolean } = {}
+): Promise<
+  | { ok: true; data: DedupeSummary }
+  | { ok: false; error: string; statusCode: number }
+> {
+  try {
+    const user = await getCurrentUser();
+    assertPermission(user, "manage_users");
+    if (user.role !== "OWNER") {
+      throw new AuthorizationError(
+        "Organization-wide duplicate cleanup requires OWNER role.",
+        403
+      );
+    }
+    const summary = await dedupeDatabaseRecords({ dryRun: Boolean(input.dryRun) });
+    await recordAuditEvent({
+      orgId: user.orgId,
+      userId: user.id,
+      channel: "UI",
+      action: input.dryRun ? "DB_DEDUPE_DRY_RUN" : "DB_DEDUPE_EXECUTED",
+      target: "organisation",
+      metadata: {
+        totalGroupsDeduped: summary.totalGroupsDeduped,
+        totalDuplicatesRemoved: summary.totalDuplicatesRemoved,
+      },
+    });
+    if (!input.dryRun) {
+      revalidatePath("/alerts");
+      revalidatePath("/admin");
+    }
+    return { ok: true, data: summary };
+  } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return { ok: false, error: err.message, statusCode: err.statusCode };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Duplicate cleanup failed.",
+      statusCode: 500,
+    };
+  }
 }

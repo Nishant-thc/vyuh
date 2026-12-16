@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getFeatureFlags } from "@/lib/feature-flags";
 import { revokeUserAccessAction } from "@/app/actions";
+import { AdminDedupeCard } from "@/components/AdminDedupeCard";
 import { formatRelativeTime } from "@/lib/utils";
 import { CheckCircle2, Flag, Link2, Shield, UserX } from "lucide-react";
 
@@ -39,6 +40,8 @@ export default async function AdminPage() {
       </div>
 
       {/* Users & Client Permissions */}
+      <AdminDedupeCard isOwner={user.role === "OWNER"} />
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">

@@ -12,7 +12,9 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:reset": "prisma db push --force-reset && tsx prisma/seed.ts"
+    "db:reset": "prisma db push --force-reset && tsx prisma/seed.ts",
+    "db:dedupe": "tsx scripts/dedupe.ts",
+    "check:connectivity": "tsx scripts/check-connectivity.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

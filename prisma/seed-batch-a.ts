@@ -14,6 +14,9 @@ function noise(seed: number): number {
 export async function seedBatchAAnalytics(prisma: PrismaClient) {
   await prisma.crawlerUrlStat.deleteMany();
   await prisma.crawlerLogSummary.deleteMany();
+  await prisma.cloudflareEdgeDailyFact.deleteMany();
+  await prisma.bingPageFact.deleteMany();
+  await prisma.bingQueryFact.deleteMany();
   await prisma.bingIssueFact.deleteMany();
   await prisma.bingDailyFact.deleteMany();
   await prisma.ga4LandingPageFact.deleteMany();
@@ -27,11 +30,29 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
     const site = sites[si];
     const scale = si === 0 ? 1.0 : si === 1 ? 0.68 : si === 2 ? 0.45 : 0.35;
 
+    const [siteQueries, sitePages] = await Promise.all([
+      prisma.gscQueryFact.findMany({
+        where: { siteId: site.id, date: isoDateDaysAgo(5) },
+        select: { query: true, clicks: true, impressions: true, positionSum: true },
+        orderBy: { clicks: "desc" },
+        take: 8,
+      }),
+      prisma.gscPageFact.findMany({
+        where: { siteId: site.id, date: isoDateDaysAgo(5) },
+        select: { pageUrl: true, pageType: true, clicks: true, impressions: true, positionSum: true },
+        orderBy: { clicks: "desc" },
+        take: 6,
+      }),
+    ]);
+
     const dimRows = [];
     const ga4DailyRows = [];
     const ga4ChannelRows = [];
     const ga4PageRows = [];
     const bingDailyRows = [];
+    const bingQueryRows = [];
+    const bingPageRows = [];
+    const cloudflareEdgeRows = [];
     const crawlerLogRows = [];
 
     const countries =
@@ -187,6 +208,72 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
         inboundLinks: Math.round(1450 * scale + (59 - d) * 2),
       });
 
+      // Bing Top Queries & Pages (client-specific, last 60 days)
+      const qBaseSum = Math.max(
+        1,
+        siteQueries.reduce((s, q) => s + q.clicks, 0)
+      );
+      for (let qi = 0; qi < siteQueries.length; qi++) {
+        const sq = siteQueries[qi];
+        const share = sq.clicks / qBaseSum;
+        const bqClicks = Math.max(1, Math.round(bingClicks * 0.85 * share * (0.9 + noise(d * 7 + qi) * 0.2)));
+        const bqImps = Math.max(bqClicks * 6, Math.round(bqClicks * (22 + qi * 3)));
+        const bqPos = Number((4.2 + qi * 1.4 + noise(d + qi) * 0.8).toFixed(2));
+        bingQueryRows.push({
+          siteId: site.id,
+          date,
+          query: sq.query,
+          clicks: bqClicks,
+          impressions: bqImps,
+          positionSum: bqImps * bqPos,
+        });
+      }
+
+      const pBaseSum = Math.max(
+        1,
+        sitePages.reduce((s, p) => s + p.clicks, 0)
+      );
+      for (let pi = 0; pi < sitePages.length; pi++) {
+        const sp = sitePages[pi];
+        const share = sp.clicks / pBaseSum;
+        const bpClicks = Math.max(1, Math.round(bingClicks * 0.88 * share * (0.92 + noise(d * 11 + pi) * 0.16)));
+        const bpImps = Math.max(bpClicks * 6, Math.round(bpClicks * (24 + pi * 2)));
+        const bpPos = Number((4.8 + pi * 1.2).toFixed(2));
+        bingPageRows.push({
+          siteId: site.id,
+          date,
+          pageUrl: sp.pageUrl,
+          clicks: bpClicks,
+          impressions: bpImps,
+          positionSum: bpImps * bpPos,
+        });
+      }
+
+      // Cloudflare Edge Daily Telemetry (HTTP requests, bandwidth, cache hit rate, 2xx-5xx, threats, edge latency)
+      const cfTotalReqs = Math.max(1200, Math.round(sessions * 6.4 * (0.94 + noise(d * 5 + si) * 0.12)));
+      const cfCacheRatio = Number((0.71 + noise(d + si * 11) * 0.09).toFixed(3));
+      const cfCachedReqs = Math.round(cfTotalReqs * cfCacheRatio);
+      const cfBandwidthBytes = Math.round(cfTotalReqs * (38_500 + noise(d * 3) * 8_000));
+      const cfCachedBytes = Math.round(cfBandwidthBytes * Math.min(0.92, cfCacheRatio + 0.05));
+      const cf3xx = Math.round(cfTotalReqs * 0.032);
+      const cf4xx = Math.round(cfTotalReqs * 0.018);
+      const cf5xx = Math.max(0, Math.round(cfTotalReqs * (site.id === "site_kestrel" ? 0.0022 : 0.0008)));
+      const cf2xx = Math.max(0, cfTotalReqs - cf3xx - cf4xx - cf5xx);
+      cloudflareEdgeRows.push({
+        siteId: site.id,
+        date,
+        totalRequests: cfTotalReqs,
+        cachedRequests: cfCachedReqs,
+        bandwidthBytes: cfBandwidthBytes,
+        cachedBytes: cfCachedBytes,
+        status2xx: cf2xx,
+        status3xx: cf3xx,
+        status4xx: cf4xx,
+        status5xx: cf5xx,
+        threats: Math.max(2, Math.round(cfTotalReqs * 0.0014)),
+        avgEdgeResponseMs: Math.round(34 + si * 5 + noise(d * 7) * 14),
+      });
+
       // Crawler Logs (latest 28 days)
       if (d < 28) {
         for (const bot of bots) {
@@ -212,14 +299,30 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
       }
     }
 
-    // GA4 Landing pages (including 404 landing pages!)
+    // GA4 Landing pages (client-specific from sitePages + 404 landing pages, deduplicated)
+    const seenPaths = new Set<string>(["/"]);
+    const primaryPaths = sitePages
+      .map((p) => ({
+        path: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+        pageType: p.pageType,
+      }))
+      .filter((p) => {
+        if (seenPaths.has(p.path)) return false;
+        seenPaths.add(p.path);
+        return true;
+      })
+      .slice(0, 3)
+      .map((p, idx) => ({
+        path: p.path,
+        title: `${site.client.name} — ${p.pageType} (${p.path})`,
+        is404: false,
+        sess: Math.round((28500 - idx * 6500) * scale),
+      }));
     const landingPages = [
       { path: "/", title: `${site.client.name} — Home`, is404: false, sess: Math.round(42000 * scale) },
-      { path: "/fuel-retail/dealership", title: "Dealership & Franchise", is404: false, sess: Math.round(28500 * scale) },
-      { path: "/station-locator", title: "Station Locator", is404: false, sess: Math.round(21400 * scale) },
-      { path: "/blog/petrol-pump-franchise-guide", title: "Petrol Pump Franchise Guide", is404: false, sess: Math.round(14800 * scale) },
-      { path: "/legacy/2024-brochure", title: "404 — Page Not Found", is404: true, sess: Math.round(410 * scale) },
-      { path: "/promo/expired-fleet-offer", title: "Page Not Found (404)", is404: true, sess: Math.round(195 * scale) },
+      ...primaryPaths,
+      { path: "/legacy/2024-archive", title: "404 — Page Not Found", is404: true, sess: Math.round(410 * scale) },
+      { path: "/promo/expired-offer", title: "Page Not Found (404)", is404: true, sess: Math.round(195 * scale) },
     ];
     for (const lp of landingPages) {
       ga4PageRows.push({
@@ -238,6 +341,9 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
     await prisma.ga4ChannelFact.createMany({ data: ga4ChannelRows });
     await prisma.ga4LandingPageFact.createMany({ data: ga4PageRows });
     await prisma.bingDailyFact.createMany({ data: bingDailyRows });
+    await prisma.bingQueryFact.createMany({ data: bingQueryRows });
+    await prisma.bingPageFact.createMany({ data: bingPageRows });
+    await prisma.cloudflareEdgeDailyFact.createMany({ data: cloudflareEdgeRows });
     await prisma.crawlerLogSummary.createMany({ data: crawlerLogRows });
 
     await prisma.bingIssueFact.createMany({
@@ -266,6 +372,13 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
       ],
     });
 
+    const nonHomePaths = sitePages
+      .map((p) => p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/")
+      .filter((p) => p !== "/");
+    const firstPagePath = nonHomePaths[0] ?? "/products";
+    const secondPagePath =
+      nonHomePaths.find((p) => p !== firstPagePath) ?? "/guide";
+
     await prisma.crawlerUrlStat.createMany({
       data: [
         {
@@ -280,7 +393,7 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
         },
         {
           siteId: site.id,
-          url: "/fuel-retail/dealership",
+          url: firstPagePath,
           requests: Math.round(2910 * scale),
           changePct: -8.6,
           statusCode: 200,
@@ -290,7 +403,7 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
         },
         {
           siteId: site.id,
-          url: "/blog/petrol-pump-franchise-guide",
+          url: secondPagePath,
           requests: Math.round(2150 * scale),
           changePct: -21.3,
           statusCode: 200,
@@ -310,7 +423,7 @@ export async function seedBatchAAnalytics(prisma: PrismaClient) {
         },
         {
           siteId: site.id,
-          url: "/legacy/2024-brochure",
+          url: "/legacy/2024-archive",
           requests: Math.round(410 * scale),
           changePct: 35.0,
           statusCode: 404,

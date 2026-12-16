@@ -5,7 +5,9 @@ import { NextResponse } from "next/server";
  * Required for Claude Remote MCP Connectors discovery over HTTPS:443.
  */
 export async function GET() {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005"
+  ).replace(/\/+$/, "");
   return NextResponse.json({
     issuer: baseUrl,
     authorization_endpoint: `${baseUrl}/mcp-hub`,

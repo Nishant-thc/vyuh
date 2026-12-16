@@ -1,6 +1,10 @@
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { fetchGoogleSearchIncidents } from "@/lib/ai/web-rca";
+import {
+  deriveLegacyAlertDedupeKey,
+  parseAlertSupportingEvidence,
+} from "@/lib/semantic/alert-evidence";
 
 export interface PlatformHealthFinding {
   healthy: boolean;
@@ -107,25 +111,42 @@ export async function getInsightDetails(
  */
 export async function getRadarAlerts(user: AuthContext, siteId: string, limit = 20) {
   await assertSiteAccess(user, siteId, "view_analytics");
-  const alerts = await prisma.alert.findMany({
+  const rawAlerts = await prisma.alert.findMany({
     where: { siteId },
-    orderBy: [{ status: "asc" }, { detectedAt: "desc" }],
-    take: limit,
+    orderBy: [{ status: "asc" }, { lastDetectedAt: "desc" }, { detectedAt: "desc" }],
+    take: limit * 2,
   });
-  return alerts.map((a) => ({
-    id: a.id,
-    type: a.type,
-    category: a.category,
-    severity: a.severity,
-    status: a.status,
-    title: a.title,
-    summary: a.summary,
-    metricKey: a.metricKey,
-    baselineValue: a.baselineValue,
-    currentValue: a.currentValue,
-    detectedAt: a.detectedAt.toISOString(),
-    evidence: safeJson<Record<string, unknown>>(a.evidenceJson, {}),
-  }));
+  const seen = new Set<string>();
+  const deduped = [];
+  for (const a of rawAlerts) {
+    const key = deriveLegacyAlertDedupeKey(a);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const supportingEvidence = parseAlertSupportingEvidence(a.evidenceJson, a);
+    deduped.push({
+      id: a.id,
+      dedupeKey: a.dedupeKey ?? key,
+      type: a.type,
+      category: a.category,
+      severity: a.severity,
+      status: a.status,
+      title: a.title,
+      summary: a.summary,
+      metricKey: a.metricKey,
+      baselineValue: a.baselineValue,
+      currentValue: a.currentValue,
+      occurrenceCount: a.occurrenceCount,
+      detectedAt: a.detectedAt.toISOString(),
+      lastDetectedAt: a.lastDetectedAt.toISOString(),
+      evidence: safeJson<Record<string, unknown>>(a.evidenceJson, {}),
+      supportingEvidence,
+      validReasoning: supportingEvidence.validReasoning,
+      incorrectReasoning: supportingEvidence.incorrectReasoning,
+      validityAssessment: supportingEvidence.validityAssessment,
+    });
+    if (deduped.length >= limit) break;
+  }
+  return deduped;
 }
 
 /**
@@ -139,8 +160,10 @@ export async function getRadarAlertDetails(
   await assertSiteAccess(user, siteId, "view_analytics");
   const a = await prisma.alert.findFirst({ where: { id: alertId, siteId } });
   if (!a) return null;
+  const supportingEvidence = parseAlertSupportingEvidence(a.evidenceJson, a);
   return {
     id: a.id,
+    dedupeKey: a.dedupeKey ?? deriveLegacyAlertDedupeKey(a),
     type: a.type,
     category: a.category,
     severity: a.severity,
@@ -150,8 +173,14 @@ export async function getRadarAlertDetails(
     metricKey: a.metricKey,
     baselineValue: a.baselineValue,
     currentValue: a.currentValue,
+    occurrenceCount: a.occurrenceCount,
     detectedAt: a.detectedAt.toISOString(),
+    lastDetectedAt: a.lastDetectedAt.toISOString(),
     evidence: safeJson<Record<string, unknown>>(a.evidenceJson, {}),
+    supportingEvidence,
+    validReasoning: supportingEvidence.validReasoning,
+    incorrectReasoning: supportingEvidence.incorrectReasoning,
+    validityAssessment: supportingEvidence.validityAssessment,
   };
 }
 

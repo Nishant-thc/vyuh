@@ -286,11 +286,17 @@ export function ConnectAccountsStrip({
                       });
                       setInviteEmail("");
                       setCfMode("closed");
-                      setBanner(
-                        res.emailSentViaProvider
-                          ? `Cloudflare access invite emailed to ${inviteEmail}.`
-                          : `Invite link generated for ${inviteEmail}: ${res.clientSubmitUrl}`
-                      );
+                      if (res.blockedByCloudflareAccess) {
+                        setError(
+                          `Email dispatch blocked by Cloudflare Access: ${res.deliveryError ?? "Interactive email login intercepted request."}`
+                        );
+                      } else if (res.emailSentViaProvider) {
+                        setBanner(`Cloudflare access invite emailed to ${inviteEmail}.`);
+                      } else {
+                        setBanner(
+                          `Invite link generated for ${inviteEmail}: ${res.clientSubmitUrl}${res.deliveryError ? ` (${res.deliveryError})` : ""}`
+                        );
+                      }
                     } catch (err) {
                       setError(err instanceof Error ? err.message : "Invite failed");
                     }

@@ -1,6 +1,11 @@
 import crypto from "crypto";
 import { PrismaClient } from "@prisma/client";
 import { assignKeywordBucket, classifyBrandedQuery, type BucketRuleDef } from "../src/lib/semantic/metrics";
+import {
+  buildAlertDedupeKey,
+  buildAlertSupportingEvidence,
+} from "../src/lib/semantic/alert-evidence";
+import { resolvePermissions, type AuthContext } from "../src/lib/auth/rbac";
 import { seedBatchAAnalytics } from "./seed-batch-a";
 import { seedBatchBOperations } from "./seed-batch-b";
 import { seedBatchCBrandPresence } from "./seed-batch-c";
@@ -254,7 +259,7 @@ async function main() {
         id: "site_veda",
         hostname: "vedahome.in",
         gscProperty: "https://vedahome.in/",
-        ga4Property: null,
+        ga4Property: "properties/519901188",
         pinned: false,
         syncStatus: "HEALTHY",
         baseClicks: 1950,
@@ -352,6 +357,8 @@ async function main() {
         hostname: spec.site.hostname,
         gscProperty: spec.site.gscProperty,
         ga4Property: spec.site.ga4Property,
+        bingProperty: `https://${spec.site.hostname}/`,
+        logServerType: "CLOUDFLARE",
         pinned: spec.site.pinned,
         syncStatus: spec.site.syncStatus,
         lastSyncAt:
@@ -500,31 +507,40 @@ async function main() {
     ],
   });
 
-  // Alerts (finalised-data-only)
+  // Alerts (finalised-data-only, deterministic dedupeKey; enriched with reconciled v2 supporting evidence after Batch A)
   await prisma.alert.createMany({
     data: [
       {
         id: "alert_nayara_clicks",
         siteId: "site_nayara",
+        dedupeKey: buildAlertDedupeKey({
+          type: "CLICKS_DROP",
+          metricKey: "clicks",
+          entity: "site",
+          windowTag: "28d",
+        }),
         type: "CLICKS_DROP",
         category: "NEEDS_ATTENTION",
         severity: "CRITICAL",
         status: "OPEN",
-        title: "Non-branded clicks declined 18.4% over finalised 28-day window",
+        title: "Non-branded clicks declined over finalised 28-day window",
         summary:
           "Decline concentrated in Franchise & Dealership pages following canonical mismatch on franchise guide and November core ranking shift.",
         metricKey: "clicks",
         baselineValue: 118400,
         currentValue: 96614,
-        evidenceJson: JSON.stringify({
-          topAffectedUrl: "https://nayaraenergy.com/blog/petrol-pump-franchise-guide",
-          provisionalDaysExcluded: true,
-        }),
+        occurrenceCount: 1,
         assignedToUserId: priya.id,
       },
       {
         id: "alert_nayara_canonical",
         siteId: "site_nayara",
+        dedupeKey: buildAlertDedupeKey({
+          type: "INDEXING_DROP",
+          metricKey: "indexed_urls",
+          entity: "/blog/petrol-pump-franchise-guide",
+          windowTag: "current",
+        }),
         type: "INDEXING_DROP",
         category: "NEEDS_ATTENTION",
         severity: "HIGH",
@@ -535,11 +551,18 @@ async function main() {
         metricKey: "indexed_urls",
         baselineValue: 1,
         currentValue: 0,
+        occurrenceCount: 1,
         assignedToUserId: priya.id,
       },
       {
         id: "alert_kestrel_sync",
         siteId: "site_kestrel",
+        dedupeKey: buildAlertDedupeKey({
+          type: "SYNC_FAILURE",
+          metricKey: "sync_age_hours",
+          entity: "site",
+          windowTag: "current",
+        }),
         type: "SYNC_FAILURE",
         category: "WATCH",
         severity: "MEDIUM",
@@ -549,19 +572,27 @@ async function main() {
         metricKey: "sync_age_hours",
         baselineValue: 4,
         currentValue: 50,
+        occurrenceCount: 1,
       },
       {
         id: "alert_aurelia_growth",
         siteId: "site_aurelia",
+        dedupeKey: buildAlertDedupeKey({
+          type: "GROWTH",
+          metricKey: "clicks",
+          entity: "site",
+          windowTag: "28d",
+        }),
         type: "GROWTH",
         category: "GOOD_NEWS",
         severity: "LOW",
         status: "OPEN",
-        title: "Preventive checkup cluster grew +14.2% MoM",
-        summary: "Full body checkup & thyroid test pages improved average weighted position from 7.1 to 5.8.",
+        title: "Preventive checkup cluster grew over finalised 28-day window",
+        summary: "Full body checkup & thyroid test pages improved average weighted position and organic clicks.",
         metricKey: "clicks",
         baselineValue: 74200,
         currentValue: 84736,
+        occurrenceCount: 1,
       },
     ],
   });
@@ -820,6 +851,17 @@ async function main() {
       },
       {
         orgId: org.id,
+        userId: rohan.id,
+        clientApp: "Claude Team",
+        label: "Rohan Personal OAuth Token (Aurelia & Veda Demo)",
+        tokenHash: sha256("oplus_mcp_demo_rohan_local"),
+        tokenPrefix: "oplus_mcp_demo_rohan...",
+        scopes: "mcp:read mcp:propose",
+        expiresAt: oneYear,
+        lastUsedAt: new Date("2026-11-30T11:25:00Z"),
+      },
+      {
+        orgId: org.id,
         userId: revokedUser.id,
         clientApp: "Claude Team",
         label: "Vikram Former Token (Revoked)",
@@ -895,7 +937,42 @@ async function main() {
   await seedBatchBOperations(prisma);
   await seedBatchCBrandPresence(prisma);
 
-  console.log("Seed complete! 4 demo clients, 4 users, 60 days of GSC facts, GA4, Bing, Crawlers, GBP, Social SERP & MCP sessions ready.");
+  // Enrich all seeded demo alerts with 100% reconciled structured supporting evidence via shared semantic layer
+  const seedOwnerCtx: AuthContext = {
+    id: owner.id,
+    orgId: org.id,
+    email: owner.email,
+    name: owner.name,
+    title: owner.title,
+    role: "OWNER",
+    status: "ACTIVE",
+    permissions: resolvePermissions("OWNER"),
+    authorizedClientIds: clientSpecs.map((c) => c.id),
+  };
+
+  const seededAlerts = await prisma.alert.findMany();
+  for (const al of seededAlerts) {
+    const evidence = await buildAlertSupportingEvidence(seedOwnerCtx, {
+      siteId: al.siteId,
+      alertType: al.type,
+      metricKey: al.metricKey,
+      baselineValue: al.baselineValue,
+      currentValue: al.currentValue,
+      ruleName: al.title,
+      days: 28,
+      extraExplanation: al.summary,
+    });
+    await prisma.alert.update({
+      where: { id: al.id },
+      data: {
+        baselineValue: evidence.quantified_comparison.baseline_value,
+        currentValue: evidence.quantified_comparison.current_value,
+        evidenceJson: JSON.stringify(evidence),
+      },
+    });
+  }
+
+  console.log("Seed complete! 4 demo clients, 4 users, 60 days of GSC facts, GA4, Bing, Crawlers, GBP, Social SERP, deduplicated alerts with supporting evidence & MCP sessions ready.");
 }
 
 main()

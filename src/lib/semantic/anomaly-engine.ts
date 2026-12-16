@@ -1,7 +1,11 @@
-import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { searchGoogleNewsForEvent, fetchGoogleSearchIncidents } from "@/lib/ai/web-rca";
 import { detectAndAlertSiloIntentShifts } from "@/lib/semantic/intent-shift-detector";
+import {
+  buildAlertDedupeKey,
+  buildAlertSupportingEvidence,
+  upsertCanonicalAlert,
+} from "@/lib/semantic/alert-evidence";
 
 export type AnomalyPatternCode =
   | "SERP_INTENT_SHIFT"
@@ -464,39 +468,54 @@ export async function runSiteAnomalyDiagnosis(params: {
     });
   }
 
-  // 4. Proactively persist deduplicated project Alerts for any HIGH / CRITICAL detected anomaly
+  // 4. Proactively upsert deduplicated canonical Alerts with reconciled supporting evidence
   let alertsAutoCreated = 0;
   if (params.persistAlerts) {
     for (const anom of anomalies) {
       if (anom.code === "SERP_INTENT_SHIFT") continue; // already persisted by intent-shift-detector
       if (anom.severity !== "HIGH" && anom.severity !== "CRITICAL") continue;
-      const alertTitle = `${anom.title} (${overview.provenance.dateRange})`;
-      const existing = await prisma.alert.findFirst({
-        where: { siteId: params.siteId, type: anom.code, title: alertTitle },
-        select: { id: true },
+
+      const metricKey =
+        anom.code === "TECHNICAL_INDEXING_REGRESSION" ? "indexed_urls" : "clicks";
+      const dedupeKey = buildAlertDedupeKey({
+        type: anom.code,
+        metricKey,
+        entity: "site",
+        windowTag: `${params.days}d`,
       });
-      if (!existing) {
-        await prisma.alert.create({
-          data: {
-            siteId: params.siteId,
-            type: anom.code,
-            category: "NEEDS_ATTENTION",
-            severity: anom.severity,
-            status: "OPEN",
-            title: alertTitle,
-            summary: `${anom.whatChanged} ${anom.whyItHappened}`,
-            metricKey: "clicks",
-            baselineValue: prev.clicks,
-            currentValue: cur.clicks,
-            evidenceJson: JSON.stringify({
-              confidence: anom.confidence,
-              evidencePoints: anom.evidencePoints,
-              affectedEntities: anom.affectedEntities,
-              recommendedActions: anom.recommendedActions,
-              externalContext: anom.externalContext ?? [],
-            }),
-          },
-        });
+      const alertTitle = `${anom.title} (${params.days}d)`;
+      const baselineValue =
+        metricKey === "indexed_urls" ? technical.summary.totalChecked : prev.clicks;
+      const currentValue =
+        metricKey === "indexed_urls" ? technical.summary.indexed : cur.clicks;
+
+      const evidence = await buildAlertSupportingEvidence(params.user, {
+        siteId: params.siteId,
+        alertType: anom.code,
+        metricKey,
+        baselineValue,
+        currentValue,
+        ruleName: `${anom.title} (${params.days}d finalized)`,
+        thresholdDescription: anom.whatChanged,
+        days: params.days,
+        extraExplanation: anom.whyItHappened,
+      });
+
+      const upsertRes = await upsertCanonicalAlert({
+        siteId: params.siteId,
+        dedupeKey,
+        type: anom.code,
+        category: "NEEDS_ATTENTION",
+        severity: anom.severity,
+        title: alertTitle,
+        summary: `${anom.whatChanged} ${anom.whyItHappened}`,
+        metricKey,
+        baselineValue,
+        currentValue,
+        evidence,
+      });
+
+      if (upsertRes.action === "created") {
         alertsAutoCreated += 1;
       }
     }

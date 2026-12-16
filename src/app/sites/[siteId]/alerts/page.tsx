@@ -3,13 +3,14 @@ import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import {
   getAlertsAndChanges,
-  getContentDecayReport,
   getSiteOverview,
   getTechnicalSeoSummary,
 } from "@/lib/semantic/queries";
 import { updateAlertStatusAction } from "@/app/actions";
 import { SiteSubNav } from "@/components/SiteSubNav";
 import { InvestigateWithAiButton } from "@/components/InvestigateWithAiButton";
+import { AlertExplainWhyButton } from "@/components/MetricReasoningPanel";
+import { AlertEvidencePanel } from "@/components/AlertEvidencePanel";
 import { getMultiHorizonAnomalyRadar } from "@/lib/semantic/multi-horizon-radar";
 import { formatDeltaPercent, formatNumber, formatRelativeTime } from "@/lib/utils";
 import {
@@ -30,17 +31,15 @@ export default async function SiteAlertsPage({
 
   let overview;
   let alertsData;
-  let decay;
   let technical;
 
   try {
     // Internally run multi-horizon 7d/28d/90d detection so any new early-warning alerts
     // are persisted directly into the native Alerts feed (no separate Radar UI section).
     await getMultiHorizonAnomalyRadar(user, siteId).catch(() => null);
-    [overview, alertsData, decay, technical] = await Promise.all([
+    [overview, alertsData, technical] = await Promise.all([
       getSiteOverview(user, siteId, { days: 28 }),
       getAlertsAndChanges(user, { siteId, limit: 30 }),
-      getContentDecayReport(user, siteId, { limit: 4 }),
       getTechnicalSeoSummary(user, siteId),
     ]);
   } catch {
@@ -99,7 +98,6 @@ export default async function SiteAlertsPage({
                 ? ((a.currentValue - a.baselineValue) / a.baselineValue) * 100
                 : 0;
             const isIndexing = a.type === "INDEXING_DROP";
-            const isDrop = a.type === "CLICKS_DROP" || a.type === "CONTENT_DECAY";
 
             return (
               <div
@@ -191,120 +189,74 @@ export default async function SiteAlertsPage({
                         label="Investigate with AI"
                         question={`Investigate this Radar alert: "${a.title}". Test hypotheses, check platform health, and explain the root cause.`}
                       />
-                      {canManage && a.status === "OPEN" && (
-                        <>
-                          <form
-                            action={async () => {
-                              "use server";
-                              await updateAlertStatusAction(a.id, "RESOLVED");
-                            }}
-                          >
-                            <button
-                              type="submit"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-teal-700 hover:bg-teal-50 cursor-pointer"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" /> Resolve
-                            </button>
-                          </form>
-                          <form
-                            action={async () => {
-                              "use server";
-                              await updateAlertStatusAction(a.id, "DISMISSED");
-                            }}
-                          >
-                            <button
-                              type="submit"
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 cursor-pointer"
-                            >
-                              Dismiss
-                            </button>
-                          </form>
-                        </>
-                      )}
                     </div>
                     <span className="text-[11px] text-slate-400">
                       Finalised GSC data
                     </span>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <AlertExplainWhyButton siteId={siteId} metricKey={a.metricKey} />
+                    {canManage && a.status === "OPEN" && (
+                      <>
+                        <form
+                          action={async () => {
+                            "use server";
+                            await updateAlertStatusAction(a.id, "RESOLVED");
+                          }}
+                        >
+                          <button
+                            type="submit"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-teal-700 hover:bg-teal-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Resolve
+                          </button>
+                        </form>
+                        <form
+                          action={async () => {
+                            "use server";
+                            await updateAlertStatusAction(a.id, "DISMISSED");
+                          }}
+                        >
+                          <button
+                            type="submit"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </form>
+                      </>
+                    )}
+                  </div>
                 </div>
 
-                {/* Right Visual Evidence Panel */}
+                {/* Right Visual Evidence Panel (Structured Supporting Evidence) */}
                 <div className="lg:col-span-6 p-5 bg-slate-50/70 space-y-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    Supporting Evidence
-                  </div>
+                  <AlertEvidencePanel
+                    evidence={a.supportingEvidence}
+                    occurrenceCount={a.occurrenceCount}
+                    defaultExpanded={a.status === "OPEN"}
+                  />
 
-                  {isIndexing ? (
-                    <div className="space-y-2.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-600">
-                          Inspected URLs indexed:{" "}
-                          <strong>
-                            {technical.summary.indexed}/{technical.summary.totalChecked}
-                          </strong>
-                        </span>
-                        <span className="text-rose-700 font-semibold">
-                          {technical.summary.canonicalMismatches} canonical mismatch(es)
-                        </span>
+                  {isIndexing && technical.inspections.some((u) => u.verdict !== "PASS") && (
+                    <div className="space-y-1.5 text-xs pt-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        URL Inspection Details ({technical.summary.indexed}/{technical.summary.totalChecked} indexed)
                       </div>
-                      <div className="space-y-1.5">
-                        {technical.inspections
-                          .filter((u) => u.verdict !== "PASS")
-                          .map((u) => (
-                            <div
-                              key={u.id}
-                              className="p-2.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
-                            >
-                              <span className="font-mono text-[11px] text-slate-800 truncate">
-                                {u.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                              </span>
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-50 text-rose-700 shrink-0">
-                                {u.coverageState}
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-                    </div>
-                  ) : isDrop && decay.candidates.length > 0 ? (
-                    <div className="space-y-2 text-xs">
-                      <div className="text-slate-600">
-                        Top affected URLs driving the decline:
-                      </div>
-                      {decay.candidates.slice(0, 3).map((p) => (
-                        <div
-                          key={p.pageUrl}
-                          className="p-2.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
-                        >
-                          <div className="truncate">
-                            <div className="font-medium text-slate-800 truncate">
-                              {p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {p.pageType} · {formatNumber(p.recentPeriodClicks)} recent
-                              clicks
-                            </div>
+                      {technical.inspections
+                        .filter((u) => u.verdict !== "PASS")
+                        .map((u) => (
+                          <div
+                            key={u.id}
+                            className="p-2.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
+                          >
+                            <span className="font-mono text-[11px] text-slate-800 truncate">
+                              {u.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
+                            </span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-50 text-rose-700 shrink-0">
+                              {u.coverageState}
+                            </span>
                           </div>
-                          <span className="tabular-nums font-semibold text-rose-700 shrink-0">
-                            -{formatNumber(p.lostClicks)} (-{p.decayPercent.toFixed(0)}%)
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="p-3.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 space-y-1">
-                      <div className="font-medium text-slate-800">
-                        Metric shift verified on finalised daily snapshots
-                      </div>
-                      <div>
-                        Compare period-over-period drivers in the{" "}
-                        <Link
-                          href={`/sites/${siteId}/insights`}
-                          className="text-teal-700 font-medium hover:underline"
-                        >
-                          12 Insights dashboard
-                        </Link>{" "}
-                        or investigate directly via Claude + O+ Remote MCP.
-                      </div>
+                        ))}
                     </div>
                   )}
                 </div>

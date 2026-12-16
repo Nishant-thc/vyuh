@@ -123,9 +123,11 @@ export async function syncLiveBingForSite(params: {
     params.apiKey.trim()
   )}`;
 
-  const [trafficRes, crawlRes] = await Promise.all([
+  const [trafficRes, crawlRes, queryRes, pageRes] = await Promise.all([
     fetch(`${base}/GetRankAndTrafficStats?${qs}`),
     fetch(`${base}/GetCrawlStats?${qs}`),
+    fetch(`${base}/GetQueryStats?${qs}`).catch(() => null),
+    fetch(`${base}/GetPageStats?${qs}`).catch(() => null),
   ]);
 
   if (!trafficRes.ok) {
@@ -146,6 +148,31 @@ export async function syncLiveBingForSite(params: {
         }>;
       })
     : { d: [] };
+  const queryJson =
+    queryRes && queryRes.ok
+      ? ((await queryRes.json()) as {
+          d?: Array<{
+            Date: string;
+            Query: string;
+            Clicks: number;
+            Impressions: number;
+            AvgImpressionPosition?: number;
+          }>;
+        })
+      : { d: [] };
+  const pageJson =
+    pageRes && pageRes.ok
+      ? ((await pageRes.json()) as {
+          d?: Array<{
+            Date: string;
+            Query?: string;
+            Page?: string;
+            Clicks: number;
+            Impressions: number;
+            AvgImpressionPosition?: number;
+          }>;
+        })
+      : { d: [] };
 
   const crawlByDate = new Map<
     string,
@@ -203,5 +230,67 @@ export async function syncLiveBingForSite(params: {
     ]);
   }
 
-  return { upsertedDays: uniqueRows.length };
+  // Upsert Bing top queries when returned by GetQueryStats
+  const bingQueryRows = (queryJson.d ?? [])
+    .filter((q) => Boolean(q.Query))
+    .slice(0, 2000)
+    .map((q) => {
+      const impressions = q.Impressions ?? 0;
+      const pos = q.AvgImpressionPosition && q.AvgImpressionPosition > 0 ? q.AvgImpressionPosition : 8.5;
+      return {
+        siteId: params.siteId,
+        date: parseBingWcfDate(q.Date),
+        query: q.Query,
+        clicks: q.Clicks ?? 0,
+        impressions,
+        positionSum: impressions * pos,
+      };
+    });
+  if (bingQueryRows.length > 0) {
+    const qDates = Array.from(new Set(bingQueryRows.map((r) => r.date)));
+    await prisma.$transaction([
+      prisma.bingQueryFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: qDates } },
+      }),
+      prisma.bingQueryFact.createMany({
+        data: bingQueryRows,
+        skipDuplicates: true,
+      }),
+    ]);
+  }
+
+  // Upsert Bing top pages when returned by GetPageStats
+  const bingPageRows = (pageJson.d ?? [])
+    .filter((p) => Boolean(p.Page || p.Query))
+    .slice(0, 2000)
+    .map((p) => {
+      const impressions = p.Impressions ?? 0;
+      const pos = p.AvgImpressionPosition && p.AvgImpressionPosition > 0 ? p.AvgImpressionPosition : 8.0;
+      return {
+        siteId: params.siteId,
+        date: parseBingWcfDate(p.Date),
+        pageUrl: p.Page || p.Query || "/",
+        clicks: p.Clicks ?? 0,
+        impressions,
+        positionSum: impressions * pos,
+      };
+    });
+  if (bingPageRows.length > 0) {
+    const pDates = Array.from(new Set(bingPageRows.map((r) => r.date)));
+    await prisma.$transaction([
+      prisma.bingPageFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: pDates } },
+      }),
+      prisma.bingPageFact.createMany({
+        data: bingPageRows,
+        skipDuplicates: true,
+      }),
+    ]);
+  }
+
+  return {
+    upsertedDays: uniqueRows.length,
+    upsertedQueries: bingQueryRows.length,
+    upsertedPages: bingPageRows.length,
+  };
 }

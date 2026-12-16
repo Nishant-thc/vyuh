@@ -20,8 +20,8 @@ export function getFeatureFlags(): FeatureFlags {
     gbpIntelligence: parseBool(process.env.FEATURE_GBP_INTELLIGENCE, true),
     gbpSentiment: parseBool(process.env.FEATURE_GBP_SENTIMENT, true),
     socialSerp: parseBool(process.env.FEATURE_SOCIAL_SERP, true),
-    ga4BingCrux: parseBool(process.env.FEATURE_GA4_BING_CRUX, false),
-    crawlerLogs: parseBool(process.env.FEATURE_CRAWLER_LOGS, false),
+    ga4BingCrux: parseBool(process.env.FEATURE_GA4_BING_CRUX, true),
+    crawlerLogs: parseBool(process.env.FEATURE_CRAWLER_LOGS, true),
     clientPortal: parseBool(process.env.FEATURE_CLIENT_PORTAL, true),
     inAppAiHelpers: parseBool(process.env.FEATURE_IN_APP_AI_HELPERS, true),
   };

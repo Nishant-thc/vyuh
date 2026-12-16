@@ -71,6 +71,13 @@ export default {
         headers: {
           "Content-Type": "application/json",
           "X-OPlus-Org-Ingest-Key": "${orgLogToken || "<GENERATE_MULTI_DOMAIN_KEY>"}",
+          // If O+ is fronted by Cloudflare Access, bind these secrets in Worker Settings -> Variables:
+          ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET
+            ? {
+                "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID,
+                "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET,
+              }
+            : {}),
         },
         body: JSON.stringify([{
           EdgeStartTimestamp: new Date().toISOString(),

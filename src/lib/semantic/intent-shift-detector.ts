@@ -1,6 +1,12 @@
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { searchGoogleNewsForEvent, type WebRcaSnippet } from "@/lib/ai/web-rca";
+import {
+  buildAlertDedupeKey,
+  evaluateTwoSidedAlertReasoning,
+  upsertCanonicalAlert,
+  type AlertSupportingEvidence,
+} from "@/lib/semantic/alert-evidence";
 
 export interface DetectedIntentShift {
   siloName: string;
@@ -202,41 +208,113 @@ export async function detectAndAlertSiloIntentShifts(
         : "Temporary breaking news / SERP intent shift likely pushed organic results down.",
     ].join(" ");
 
-    // Deduplicate Alert by siteId + type + title
-    const existingAlert = await prisma.alert.findFirst({
-      where: { siteId, type: "SERP_INTENT_SHIFT", title },
-      select: { id: true },
+    // Idempotent deduplicated Alert upsert with structured v2 supporting evidence
+    const dedupeKey = buildAlertDedupeKey({
+      type: "SERP_INTENT_SHIFT",
+      metricKey: "clicks_vs_impressions_intent_shift",
+      entity: cand.siloName,
+      windowTag: shift.anomalyDate,
     });
 
-    let alertCreated = false;
-    if (!existingAlert) {
-      await prisma.alert.create({
-        data: {
-          siteId,
-          type: "SERP_INTENT_SHIFT",
-          category: shift.status === "INTENT_SHIFT_ACTIVE" ? "NEEDS_ATTENTION" : "WATCH",
-          severity: shift.status === "INTENT_SHIFT_ACTIVE" ? "HIGH" : "MEDIUM",
-          status: "OPEN",
-          title,
-          summary,
-          metricKey: "clicks_vs_impressions_intent_shift",
-          baselineValue: shift.baselineClicks,
-          currentValue: shift.anomalyClicks,
-          evidenceJson: JSON.stringify({
-            siloName: cand.siloName,
-            anomalyDate: shift.anomalyDate,
-            status: shift.status,
-            clicksChangePct: shift.clicksChangePct,
-            impressionsChangePct: shift.impressionsChangePct,
-            baselinePosition: shift.baselinePosition,
-            anomalyPosition: shift.anomalyPosition,
-            latestPosition: shift.latestPosition,
-            externalEvents,
-          }),
+    const clicksDelta = shift.anomalyClicks - shift.baselineClicks;
+    const imprDelta = shift.anomalyImpressions - shift.baselineImpressions;
+    const twoSided = evaluateTwoSidedAlertReasoning({
+      alertType: "SERP_INTENT_SHIFT",
+      metricKey: "clicks_vs_impressions_intent_shift",
+      baselineValue: shift.baselineClicks,
+      currentValue: shift.anomalyClicks,
+      pctChange: shift.clicksChangePct,
+      daysAnalyzed: cand.points.length,
+      expectedDays: 14,
+      includeProvisional: false,
+      siteHostname: site.hostname,
+    });
+    const evidence: AlertSupportingEvidence = {
+      version: "v2",
+      trigger_condition: {
+        rule_name: "SERP Intent-Shift Signature Detector",
+        alert_type: "SERP_INTENT_SHIFT",
+        metric_key: "clicks_vs_impressions_intent_shift",
+        direction: "DROP",
+        threshold_description:
+          "Clicks <= -20% while Impressions >= +15% and Weighted Position dipped >= +1.0 vs trailing 7-day baseline.",
+        window_label: shift.anomalyDate,
+        comparison_window: `Trailing 7d prior to ${shift.anomalyDate}`,
+      },
+      quantified_comparison: {
+        metric_label: "Silo Clicks (Intent Shift)",
+        baseline_value: shift.baselineClicks,
+        current_value: shift.anomalyClicks,
+        delta: clicksDelta,
+        pct_change: shift.clicksChangePct,
+      },
+      top_drivers: [
+        {
+          dimension: "silo",
+          entity: cand.siloName,
+          baseline: shift.baselineClicks,
+          current: shift.anomalyClicks,
+          delta: clicksDelta,
+          pct_change: shift.clicksChangePct,
+          share_of_change_pct: 100,
+          context: `Impressions ${shift.baselineImpressions} → ${shift.anomalyImpressions} (+${shift.impressionsChangePct}%) · Pos #${shift.baselinePosition} → #${shift.anomalyPosition} (latest #${shift.latestPosition})`,
         },
-      });
-      alertCreated = true;
-    }
+      ],
+      factor_breakdown: [
+        {
+          factor: "serp_intent_compression",
+          label: "Impressions Surge / CTR Compression",
+          contribution: clicksDelta,
+          share_of_change_pct: 100,
+          interpretation: `Impressions spiked by +${imprDelta} (+${shift.impressionsChangePct}%) while clicks dropped ${shift.clicksChangePct}%, indicating fresh/news SERP features displaced evergreen listings.`,
+        },
+      ],
+      sources_and_caveats: {
+        sources: [
+          "Google Search Console (Finalised Daily)",
+          ...(externalEvents.length > 0 ? ["Google News RSS Corroboration"] : []),
+        ],
+        date_range: shift.anomalyDate,
+        comparison_range: `Trailing 7d baseline`,
+        last_sync_at: null,
+        provisional_days_excluded: true,
+        confidence: externalEvents.length > 0 ? "HIGH" : "MEDIUM",
+        confidence_score: externalEvents.length > 0 ? 86 : 70,
+        caveats: [
+          "External news correlation indicates temporal overlap, not guaranteed causation.",
+          "Latest 3 provisional GSC days are excluded from intent-shift triggers.",
+        ],
+      },
+      explanation_summary: summary,
+      next_steps:
+        shift.status === "SERP_RESTORED"
+          ? [
+              "Avoid rewriting evergreen content — rankings have already restored to baseline.",
+              "Keep the timeline annotation for stakeholder reporting.",
+            ]
+          : [
+              "Inspect live SERPs for top queries in this silo to verify Top Stories / AI Overview takeover.",
+              "Add a timely FAQ or update section if the intent shift persists beyond 7 days.",
+            ],
+      reconciled_with_semantic_layer: true,
+      ...twoSided,
+    };
+
+    const upsertRes = await upsertCanonicalAlert({
+      siteId,
+      dedupeKey,
+      type: "SERP_INTENT_SHIFT",
+      category: shift.status === "INTENT_SHIFT_ACTIVE" ? "NEEDS_ATTENTION" : "WATCH",
+      severity: shift.status === "INTENT_SHIFT_ACTIVE" ? "HIGH" : "MEDIUM",
+      title,
+      summary,
+      metricKey: "clicks_vs_impressions_intent_shift",
+      baselineValue: shift.baselineClicks,
+      currentValue: shift.anomalyClicks,
+      evidence,
+    });
+
+    const alertCreated = upsertRes.action === "created";
 
     // Deduplicate Timeline Annotation so the chart & AI bot permanently remember this event
     const existingNote = await prisma.annotation.findFirst({

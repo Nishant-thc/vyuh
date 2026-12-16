@@ -7,6 +7,10 @@ import {
   type AuthContext,
 } from "@/lib/auth/rbac";
 import {
+  deriveLegacyAlertDedupeKey,
+  parseAlertSupportingEvidence,
+} from "./alert-evidence";
+import {
   aggregateMetrics,
   computeCtr,
   computeDeltaPct,
@@ -298,13 +302,15 @@ export async function getPortfolioSummary(
       where: {
         siteId: site.id,
         searchType: "WEB",
-        date: { gte: minDate, lte: maxDate },
+        date: { gte: minDate },
       },
       orderBy: { date: "asc" },
     });
 
     const currRows = allRows.filter(
-      (r) => r.date >= win.currentStart && r.date <= win.currentEnd
+      (r) =>
+        (r.date >= win.currentStart && r.date <= win.currentEnd) ||
+        (r.date > win.currentEnd && r.isProvisional)
     );
     const prevRows = allRows.filter(
       (r) => r.date >= win.previousStart && r.date <= win.previousEnd
@@ -449,17 +455,21 @@ export async function getSiteOverview(
     where: {
       siteId,
       searchType,
-      date: { gte: minDate, lte: maxDate },
+      date: { gte: minDate },
     },
     orderBy: { date: "asc" },
   });
 
   const currDaily = dailyTotals.filter(
-    (r) => r.date >= win.currentStart && r.date <= win.currentEnd
+    (r) =>
+      (r.date >= win.currentStart && r.date <= win.currentEnd) ||
+      (r.date > win.currentEnd && r.isProvisional)
   );
   const prevDaily = dailyTotals.filter(
     (r) => r.date >= win.previousStart && r.date <= win.previousEnd
   );
+  const preliminaryRows = currDaily.filter((r) => r.isProvisional);
+  const preliminary = aggregateMetrics(preliminaryRows, { includeProvisional: true });
 
   const current = aggregateMetrics(currDaily, { includeProvisional });
   const previous = aggregateMetrics(prevDaily, { includeProvisional: true });
@@ -528,6 +538,11 @@ export async function getSiteOverview(
     window: win,
     current,
     previous,
+    preliminary: {
+      ...preliminary,
+      daysCount: preliminaryRows.length,
+      dates: preliminaryRows.map((r) => r.date),
+    },
     deltas: {
       clicksPct: computeDeltaPct(current.clicks, previous.clicks),
       impressionsPct: computeDeltaPct(current.impressions, previous.impressions),
@@ -550,7 +565,25 @@ export async function getSiteOverview(
       previousClicks: prevDaily[idx]?.clicks ?? null,
     })),
     annotations: site.annotations,
-    openAlerts: site.alerts,
+    openAlerts: site.alerts.map((a) => {
+      const supportingEvidence = parseAlertSupportingEvidence(a.evidenceJson, {
+        type: a.type,
+        title: a.title,
+        summary: a.summary,
+        metricKey: a.metricKey,
+        baselineValue: a.baselineValue,
+        currentValue: a.currentValue,
+        detectedAt: a.detectedAt,
+      });
+      return {
+        ...a,
+        dedupeKey: a.dedupeKey ?? deriveLegacyAlertDedupeKey(a),
+        supportingEvidence,
+        validReasoning: supportingEvidence.validReasoning,
+        incorrectReasoning: supportingEvidence.incorrectReasoning,
+        validityAssessment: supportingEvidence.validityAssessment,
+      };
+    }),
     provenance: {
       source: `Google Search Console (${searchType})`,
       dateRange: `${win.currentStart} to ${win.currentEnd}`,
@@ -917,15 +950,15 @@ export async function getAlertsAndChanges(
 
   const siteIds = authorizedSites.map((s) => s.id);
 
-  const [alerts, annotations] = await Promise.all([
+  const [rawAlerts, annotations] = await Promise.all([
     prisma.alert.findMany({
       where: {
         siteId: { in: siteIds },
         ...(options.status ? { status: options.status } : {}),
       },
       include: { site: { include: { client: true } } },
-      orderBy: [{ status: "asc" }, { detectedAt: "desc" }],
-      take: limit,
+      orderBy: [{ status: "asc" }, { lastDetectedAt: "desc" }, { detectedAt: "desc" }],
+      take: limit * 2,
     }),
     prisma.annotation.findMany({
       where: { siteId: { in: siteIds } },
@@ -934,6 +967,33 @@ export async function getAlertsAndChanges(
       take: 20,
     }),
   ]);
+
+  // Defensive deduplication + structured supporting evidence parsing
+  const seenKeys = new Set<string>();
+  const alerts = [];
+  for (const a of rawAlerts) {
+    const key = `${a.siteId}::${deriveLegacyAlertDedupeKey(a)}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const supportingEvidence = parseAlertSupportingEvidence(a.evidenceJson, {
+      type: a.type,
+      title: a.title,
+      summary: a.summary,
+      metricKey: a.metricKey,
+      baselineValue: a.baselineValue,
+      currentValue: a.currentValue,
+      detectedAt: a.detectedAt,
+    });
+    alerts.push({
+      ...a,
+      dedupeKey: a.dedupeKey ?? deriveLegacyAlertDedupeKey(a),
+      supportingEvidence,
+      validReasoning: supportingEvidence.validReasoning,
+      incorrectReasoning: supportingEvidence.incorrectReasoning,
+      validityAssessment: supportingEvidence.validityAssessment,
+    });
+    if (alerts.length >= limit) break;
+  }
 
   return { alerts, annotations };
 }

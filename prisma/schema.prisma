@@ -173,7 +173,10 @@ model Site {
   ga4Channels    Ga4ChannelFact[]
   ga4Pages       Ga4LandingPageFact[]
   bingDaily      BingDailyFact[]
+  bingQueries    BingQueryFact[]
+  bingPages      BingPageFact[]
   bingIssues     BingIssueFact[]
+  cloudflareEdgeDaily CloudflareEdgeDailyFact[]
   crawlerLogs    CrawlerLogSummary[]
   crawlerUrls    CrawlerUrlStat[]
   cruxFacts      CruxMetricFact[]
@@ -321,6 +324,7 @@ model UrlInspection {
 model Alert {
   id               String    @id @default(cuid())
   siteId           String
+  dedupeKey        String?
   type             String // CLICKS_DROP | IMPRESSIONS_DROP | INDEXING_DROP | CONTENT_DECAY | GROWTH | SYNC_FAILURE
   category         String    @default("NEEDS_ATTENTION") // NEEDS_ATTENTION | WATCH | GOOD_NEWS
   severity         String    @default("HIGH") // CRITICAL | HIGH | MEDIUM | LOW
@@ -332,11 +336,14 @@ model Alert {
   currentValue     Float
   evidenceJson     String    @default("{}")
   assignedToUserId String?
+  occurrenceCount  Int       @default(1)
   detectedAt       DateTime  @default(now())
+  lastDetectedAt   DateTime  @default(now())
   resolvedAt       DateTime?
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@unique([siteId, dedupeKey])
   @@index([siteId, status])
   @@index([status, severity])
 }
@@ -567,6 +574,7 @@ model Ga4ChannelFact {
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@unique([siteId, date, channel, sourceMedium])
   @@index([siteId, date])
   @@index([siteId, isAiReferral])
 }
@@ -583,6 +591,7 @@ model Ga4LandingPageFact {
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@unique([siteId, date, pagePath])
   @@index([siteId, date])
   @@index([siteId, is404])
 }
@@ -618,6 +627,57 @@ model BingIssueFact {
   @@index([siteId])
 }
 
+model BingQueryFact {
+  id          String @id @default(cuid())
+  siteId      String
+  date        String // YYYY-MM-DD
+  query       String
+  clicks      Int
+  impressions Int
+  positionSum Float
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, query])
+  @@index([siteId, date])
+}
+
+model BingPageFact {
+  id          String @id @default(cuid())
+  siteId      String
+  date        String // YYYY-MM-DD
+  pageUrl     String
+  clicks      Int
+  impressions Int
+  positionSum Float
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date, pageUrl])
+  @@index([siteId, date])
+}
+
+model CloudflareEdgeDailyFact {
+  id                String @id @default(cuid())
+  siteId            String
+  date              String // YYYY-MM-DD
+  totalRequests     Int
+  cachedRequests    Int
+  bandwidthBytes    Float  @default(0)
+  cachedBytes       Float  @default(0)
+  status2xx         Int
+  status3xx         Int
+  status4xx         Int
+  status5xx         Int
+  threats           Int    @default(0)
+  avgEdgeResponseMs Int    @default(45)
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@unique([siteId, date])
+  @@index([siteId, date])
+}
+
 model CrawlerLogSummary {
   id          String  @id @default(cuid())
   siteId      String
@@ -634,6 +694,7 @@ model CrawlerLogSummary {
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@unique([siteId, date, botFamily, verified])
   @@index([siteId, date])
   @@index([siteId, botCategory])
 }
@@ -652,6 +713,7 @@ model CrawlerUrlStat {
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@unique([siteId, url])
   @@index([siteId, requests])
 }
 

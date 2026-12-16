@@ -145,6 +145,10 @@ export async function syncLiveCloudflareZoneAnalytics(params: {
             dimensions { date }
             sum {
               requests
+              bytes
+              cachedRequests
+              cachedBytes
+              threats
               responseStatusMap { edgeResponseStatus requests }
             }
           }
@@ -178,6 +182,10 @@ export async function syncLiveCloudflareZoneAnalytics(params: {
             dimensions: { date: string };
             sum: {
               requests: number;
+              bytes?: number;
+              cachedRequests?: number;
+              cachedBytes?: number;
+              threats?: number;
               responseStatusMap: Array<{
                 edgeResponseStatus: number;
                 requests: number;
@@ -210,8 +218,56 @@ export async function syncLiveCloudflareZoneAnalytics(params: {
       else s2 += st.requests;
     }
 
-    await prisma.crawlerLogSummary.create({
-      data: {
+    await prisma.cloudflareEdgeDailyFact.upsert({
+      where: {
+        siteId_date: {
+          siteId: params.siteId,
+          date: g.dimensions.date,
+        },
+      },
+      update: {
+        totalRequests: g.sum.requests,
+        cachedRequests: g.sum.cachedRequests ?? 0,
+        bandwidthBytes: g.sum.bytes ?? 0,
+        cachedBytes: g.sum.cachedBytes ?? 0,
+        status2xx: s2,
+        status3xx: s3,
+        status4xx: s4,
+        status5xx: s5,
+        threats: g.sum.threats ?? 0,
+      },
+      create: {
+        siteId: params.siteId,
+        date: g.dimensions.date,
+        totalRequests: g.sum.requests,
+        cachedRequests: g.sum.cachedRequests ?? 0,
+        bandwidthBytes: g.sum.bytes ?? 0,
+        cachedBytes: g.sum.cachedBytes ?? 0,
+        status2xx: s2,
+        status3xx: s3,
+        status4xx: s4,
+        status5xx: s5,
+        threats: g.sum.threats ?? 0,
+      },
+    });
+
+    await prisma.crawlerLogSummary.upsert({
+      where: {
+        siteId_date_botFamily_verified: {
+          siteId: params.siteId,
+          date: g.dimensions.date,
+          botFamily: "Cloudflare Edge (All HTTP)",
+          verified: true,
+        },
+      },
+      update: {
+        requests: g.sum.requests,
+        status2xx: s2,
+        status3xx: s3,
+        status4xx: s4,
+        status5xx: s5,
+      },
+      create: {
         siteId: params.siteId,
         date: g.dimensions.date,
         botFamily: "Cloudflare Edge (All HTTP)",
