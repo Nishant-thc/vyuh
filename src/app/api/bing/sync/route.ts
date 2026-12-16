@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 import { decryptSecret } from "@/lib/crypto";
 import {
+  getFreshBingAccessToken,
+  listBingSitesWithBearer,
   syncLiveBingForSite,
   verifyBingApiKeyAndListSites,
 } from "@/lib/connectors/bing";
@@ -36,30 +38,37 @@ export async function POST(request: Request) {
     });
 
     let storedApiKey: string | null = null;
+    let oauthAccessToken: string | null = null;
     if (bingConn?.encryptedCredentials) {
       try {
         const parsed = JSON.parse(decryptSecret(bingConn.encryptedCredentials)) as {
           apiKey?: string;
+          accessToken?: string;
         };
         storedApiKey = parsed.apiKey ?? null;
+        if (!storedApiKey && parsed.accessToken) {
+          oauthAccessToken = await getFreshBingAccessToken(bingConn.id);
+        }
       } catch {
         storedApiKey = null;
       }
     }
 
-    const apiKey = storedApiKey || process.env.BING_API_KEY || null;
-    if (!apiKey) {
+    const apiKey = storedApiKey || (!oauthAccessToken ? process.env.BING_API_KEY || null : null);
+    if (!apiKey && !oauthAccessToken) {
       return NextResponse.json({
         synced: false,
         reason:
-          "No Bing Webmaster API key connected yet. Add your Bing API key in Connect Sources.",
+          "No Bing Webmaster account connected yet. Connect Bing via 1-Click OAuth or API key in Connect Sources.",
       });
     }
 
     // Auto-discover verified Bing sites and match this site's EXACT hostname (avoid matching subdomains!)
     let bingSiteUrl = site.bingProperty;
     try {
-      const { sites } = await verifyBingApiKeyAndListSites(apiKey);
+      const { sites } = oauthAccessToken
+        ? await listBingSitesWithBearer(oauthAccessToken)
+        : await verifyBingApiKeyAndListSites(apiKey!);
       const cleanHost = site.hostname.replace(/^www\./, "").toLowerCase();
       const matched = sites.find((s) => {
         try {
@@ -92,7 +101,8 @@ export async function POST(request: Request) {
     const targetUrl = bingSiteUrl || `https://${site.hostname}/`;
     const result = await syncLiveBingForSite({
       siteId: site.id,
-      apiKey,
+      apiKey: apiKey ?? undefined,
+      accessToken: oauthAccessToken ?? undefined,
       bingSiteUrl: targetUrl,
     });
 

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
 
 /**
  * Live Bing Webmaster Tools API & OAuth 2.0 Connector (PRD §4.1 & §4.8)
@@ -113,21 +114,90 @@ export async function verifyBingApiKeyAndListSites(apiKey: string): Promise<{
   };
 }
 
+export async function getFreshBingAccessToken(connectionId: string): Promise<string> {
+  const conn = await prisma.sourceConnection.findUniqueOrThrow({
+    where: { id: connectionId },
+  });
+  if (!conn.encryptedCredentials) {
+    throw new Error("No encrypted Bing credentials stored.");
+  }
+  const creds = JSON.parse(decryptSecret(conn.encryptedCredentials)) as {
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt?: number;
+  };
+  if (creds.accessToken && (!creds.expiresAt || creds.expiresAt > Date.now() + 60_000)) {
+    return creds.accessToken;
+  }
+  if (!creds.refreshToken) {
+    throw new Error("Bing OAuth token expired — please reconnect Bing in Connect Sources.");
+  }
+
+  const res = await fetch("https://www.bing.com/webmasters/OAuth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      refresh_token: creds.refreshToken,
+      client_id: (process.env.BING_CLIENT_ID ?? "").trim(),
+      client_secret: (process.env.BING_CLIENT_SECRET ?? "").trim(),
+      grant_type: "refresh_token",
+    }),
+  });
+  const json = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error_description?: string;
+  };
+  if (!res.ok || !json.access_token) {
+    await prisma.sourceConnection.update({
+      where: { id: connectionId },
+      data: {
+        status: "NEEDS_RECONNECT",
+        errorMessage: json.error_description ?? "Bing token refresh failed",
+      },
+    });
+    throw new Error(json.error_description ?? "Bing OAuth token refresh failed");
+  }
+
+  await prisma.sourceConnection.update({
+    where: { id: connectionId },
+    data: {
+      encryptedCredentials: encryptSecret(
+        JSON.stringify({
+          accessToken: json.access_token,
+          refreshToken: json.refresh_token ?? creds.refreshToken,
+          expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+        })
+      ),
+      status: "CONNECTED",
+      errorMessage: null,
+    },
+  });
+  return json.access_token;
+}
+
 export async function syncLiveBingForSite(params: {
   siteId: string;
-  apiKey: string;
+  apiKey?: string;
+  accessToken?: string;
   bingSiteUrl: string;
 }) {
   const base = "https://ssl.bing.com/webmaster/api.svc/json";
-  const qs = `siteUrl=${encodeURIComponent(params.bingSiteUrl)}&apikey=${encodeURIComponent(
-    params.apiKey.trim()
-  )}`;
+  const headers: Record<string, string> = params.accessToken
+    ? { Authorization: `Bearer ${params.accessToken}` }
+    : {};
+  const qs = params.accessToken
+    ? `siteUrl=${encodeURIComponent(params.bingSiteUrl)}`
+    : `siteUrl=${encodeURIComponent(params.bingSiteUrl)}&apikey=${encodeURIComponent(
+        (params.apiKey ?? "").trim()
+      )}`;
 
   const [trafficRes, crawlRes, queryRes, pageRes] = await Promise.all([
-    fetch(`${base}/GetRankAndTrafficStats?${qs}`),
-    fetch(`${base}/GetCrawlStats?${qs}`),
-    fetch(`${base}/GetQueryStats?${qs}`).catch(() => null),
-    fetch(`${base}/GetPageStats?${qs}`).catch(() => null),
+    fetch(`${base}/GetRankAndTrafficStats?${qs}`, { headers }),
+    fetch(`${base}/GetCrawlStats?${qs}`, { headers }),
+    fetch(`${base}/GetQueryStats?${qs}`, { headers }).catch(() => null),
+    fetch(`${base}/GetPageStats?${qs}`, { headers }).catch(() => null),
   ]);
 
   if (!trafficRes.ok) {
