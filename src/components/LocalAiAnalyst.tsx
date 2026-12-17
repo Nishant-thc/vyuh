@@ -298,9 +298,11 @@ export function LocalAiAnalyst({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  {turn.mode === "LOCAL_LLM"
-                    ? `Local LLM (${turn.model})`
-                    : `Data-First Evidence Engine (${turn.model})`}
+                  {turn.mode === "GEMINI"
+                    ? `Google Gemini (${turn.model})`
+                    : turn.mode === "LOCAL_LLM"
+                      ? `Local LLM (${turn.model})`
+                      : `Data-First Evidence Engine (${turn.model})`}
                 </span>
                 <button
                   type="button"

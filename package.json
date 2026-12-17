@@ -17,6 +17,7 @@
     "check:connectivity": "tsx scripts/check-connectivity.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.11.1",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@prisma/client": "^6.8.2",
     "clsx": "^2.1.1",
