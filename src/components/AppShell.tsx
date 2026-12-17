@@ -142,8 +142,8 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
             Claude Remote MCP
           </div>
           <p className="leading-relaxed text-[11px]">
-            Endpoint <code className="text-slate-200">/api/mcp</code> active. Per-user
-            OAuth isolation enforced server-side.
+            Unique per-agency MCP connector active. All requests &amp; authorization route through
+            VYUH.
           </p>
         </div>
       </aside>

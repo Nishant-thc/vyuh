@@ -1,28 +1,33 @@
+import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getConnectivityStatus } from "@/lib/semantic/connectivity";
+import { getOrCreateAgencyMcpConnector } from "@/lib/mcp/agency-connector";
 import { McpSimpleConnectCard } from "@/components/McpSimpleConnectCard";
 import { McpPlayground } from "@/components/McpPlayground";
 import { ConnectivityStatusPanel } from "@/components/ConnectivityStatusPanel";
 import { ShieldAlert } from "lucide-react";
 
-const DEMO_TOKEN_BY_EMAIL: Record<string, string> = {
-  "aarav@opositive.io": "oplus_mcp_demo_owner_aarav",
-  "priya@opositive.io": "oplus_mcp_demo_priya_nayara",
-  "rohan@opositive.io": "oplus_mcp_demo_rohan_local",
-  "former.member@opositive.io": "oplus_mcp_demo_revoked",
-};
+export const dynamic = "force-dynamic";
 
 export default async function McpHubPage() {
   const user = await getCurrentUser();
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host");
+  const proto = h.get("x-forwarded-proto") ?? (host?.includes("localhost") ? "http" : "https");
   const baseUrl = (
-    process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3005"
+    host
+      ? `${proto}://${host}`
+      : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh.vercel.app"
   ).replace(/\/+$/, "");
 
-  const [authorizedSites, initialConnectivity] = await Promise.all([
-    user.status === "ACTIVE" && user.authorizedClientIds.length > 0
+  const [agencyConnector, agencySites, initialConnectivity] = await Promise.all([
+    user.status === "ACTIVE"
+      ? getOrCreateAgencyMcpConnector(user.orgId)
+      : Promise.resolve(null),
+    user.status === "ACTIVE"
       ? prisma.site.findMany({
-          where: { clientId: { in: user.authorizedClientIds } },
+          where: { client: { orgId: user.orgId } },
           include: { client: true },
           orderBy: { hostname: "asc" },
         })
@@ -34,7 +39,9 @@ export default async function McpHubPage() {
       : Promise.resolve(null),
   ]);
 
-  const defaultDemoToken = DEMO_TOKEN_BY_EMAIL[user.email] ?? "";
+  const agencyMcpUrl = agencyConnector
+    ? `${baseUrl}/api/mcp/${agencyConnector.connectorKey}`
+    : `${baseUrl}/api/mcp`;
 
   return (
     <div className="space-y-6">
@@ -46,18 +53,17 @@ export default async function McpHubPage() {
               Access Revoked ({user.name} · {user.email})
             </div>
             <p className="mt-0.5 text-rose-800">
-              This user&apos;s O+ access has been revoked. All Remote MCP calls with their Bearer
-              token are immediately rejected with HTTP 401. Test it live in the MCP Playground
-              below.
+              This user&apos;s workspace access has been revoked.
             </p>
           </div>
         </div>
       )}
 
       <McpSimpleConnectCard
-        mcpUrl={`${baseUrl}/api/mcp`}
-        userEmail={user.email}
-        authorizedClientsCount={user.authorizedClientIds.length}
+        mcpUrl={agencyMcpUrl}
+        agencyName={agencyConnector?.orgName ?? "Your Agency"}
+        connectedClientsCount={agencyConnector?.clientCount ?? agencySites.length}
+        canRotate={user.status === "ACTIVE" && user.permissions.has("manage_sources")}
       />
 
       {/* Bing & Cloud Connectivity Health Section */}
@@ -74,16 +80,15 @@ export default async function McpHubPage() {
             Interactive Remote MCP &amp; AI Reasoning Playground
           </h2>
           <p className="text-xs text-slate-500">
-            Test live JSON-RPC tool calls against <code className="font-mono">/api/mcp</code>{" "}
+            Test live JSON-RPC tool calls against your agency&apos;s unique MCP connector
             including <code className="font-mono">explain_metric_change</code> and{" "}
-            <code className="font-mono">check_connectivity_status</code> using your active
-            identity ({user.name} · {user.role}).
+            <code className="font-mono">check_connectivity_status</code>.
           </p>
         </div>
         <McpPlayground
-          defaultDemoToken={defaultDemoToken}
+          defaultDemoToken={agencyConnector?.connectorKey ?? ""}
           canIssueToken={user.status === "ACTIVE" && user.permissions.has("use_ai_mcp")}
-          authorizedSites={authorizedSites.map((s) => ({
+          authorizedSites={agencySites.map((s) => ({
             siteId: s.id,
             clientId: s.clientId,
             label: `${s.client.name} (${s.hostname})`,

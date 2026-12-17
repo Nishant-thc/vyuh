@@ -25,6 +25,7 @@ import {
   revokeMcpSession,
   revokeUserAndAllMcpSessions,
 } from "@/lib/mcp/auth";
+import { rotateAgencyMcpConnector } from "@/lib/mcp/agency-connector";
 
 export async function switchPersonaAction(userId: string) {
   const cookieStore = await cookies();
@@ -127,6 +128,14 @@ export async function reviewMcpApprovalAction(
 
   revalidatePath("/mcp-hub");
   if (req.siteId) revalidatePath(`/sites/${req.siteId}`);
+}
+
+export async function rotateAgencyMcpConnectorAction() {
+  const user = await getCurrentUser();
+  assertPermission(user, "manage_sources");
+  const rotated = await rotateAgencyMcpConnector(user.orgId, user.id);
+  revalidatePath("/mcp-hub");
+  return rotated;
 }
 
 export async function issuePersonalMcpTokenAction(label: string) {
