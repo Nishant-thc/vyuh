@@ -13,6 +13,10 @@ import {
 import { authenticateMcpBearerToken } from "@/lib/mcp/auth";
 import { listGoogleCandidatesForProperty } from "@/lib/connectors/credential-resolver";
 import { executeGscInspectUrl, executeBingSubmitUrl } from "@/lib/mcp/live-tools";
+import {
+  getOrCreateAgencyMcpConnector,
+  authenticateAgencyMcpKey,
+} from "@/lib/mcp/agency-connector";
 import { encryptSecret } from "@/lib/crypto";
 
 const createdConnectionIds: string[] = [];
@@ -227,5 +231,18 @@ describe("Multi-Account Credential Resolver & SSRF Host Guards", () => {
         url: "http://169.254.169.254/latest/meta-data/",
       })
     ).rejects.toThrow(/does not belong to/);
+  });
+});
+
+describe("Backward-Compatible Agency Connector URL (/api/mcp/[connectorKey])", () => {
+  it("authenticates an agency connector key with full org client access", async () => {
+    const org = await prisma.organisation.findFirstOrThrow();
+    const info = await getOrCreateAgencyMcpConnector(org.id);
+    expect(info.connectorKey).toMatch(/^vyuh_/);
+
+    const authed = await authenticateAgencyMcpKey(info.connectorKey);
+    expect(authed.user.orgId).toBe(org.id);
+    expect(authed.user.role).toBe("ADMIN");
+    expect(authed.user.authorizedClientIds.length).toBeGreaterThanOrEqual(1);
   });
 });
