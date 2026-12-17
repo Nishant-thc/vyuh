@@ -2,7 +2,8 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getKeywordIntelligence, getSiteOverview } from "@/lib/semantic/queries";
-import { SiteSubNav } from "@/components/SiteSubNav";
+import { getV4ClientBundle } from "@/lib/semantic/v4-client-data";
+import { ClientTopBar } from "@/components/v4/ClientTopBar";
 import { BrandedKeywordsManager } from "@/components/BrandedKeywordsManager";
 
 export default async function SiteSettingsPage({
@@ -15,14 +16,16 @@ export default async function SiteSettingsPage({
 
   let overview;
   let brandedKeywords;
+  let bundle;
   try {
-    [overview, brandedKeywords] = await Promise.all([
+    [overview, brandedKeywords, bundle] = await Promise.all([
       getSiteOverview(user, siteId, { days: 28 }),
       getKeywordIntelligence(user, siteId, {
         days: 28,
         branded: "BRANDED",
         limit: 30,
       }),
+      getV4ClientBundle(user, siteId, 28),
     ]);
   } catch {
     notFound();
@@ -50,14 +53,7 @@ export default async function SiteSettingsPage({
 
   return (
     <div className="space-y-5">
-      <SiteSubNav
-        siteId={siteId}
-        clientName={overview.site.clientName}
-        hostname={overview.site.hostname}
-        gscProperty={overview.site.gscProperty}
-        openAlertsCount={overview.openAlerts.length}
-        activeTab="settings"
-      />
+      <ClientTopBar {...bundle.topBar} />
 
       <BrandedKeywordsManager
         clientId={overview.site.clientId}

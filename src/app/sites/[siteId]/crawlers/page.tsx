@@ -1,320 +1,194 @@
-import Link from "next/link";
-import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
-import { getSiteHeader } from "@/lib/semantic/queries";
-import { getCrawlerAnalytics } from "@/lib/semantic/analytics";
-import { SiteSubNav } from "@/components/SiteSubNav";
-import { TrendChart } from "@/components/TrendChart";
+import { getV4ClientBundle, parseBotBreakdown } from "@/lib/semantic/v4-client-data";
+import { ClientTopBar } from "@/components/v4/ClientTopBar";
 import {
-  formatDeltaPercent,
-  formatNumber,
-  formatPercent,
-  formatRelativeTime,
-} from "@/lib/utils";
-import { Bot, CheckCircle2, ShieldAlert } from "lucide-react";
+  V4Card,
+  V4KpiTile,
+  V4UnavailableCard,
+} from "@/components/v4/primitives";
+import { formatCompact } from "@/components/v4/format";
+import { V4Donut,
+  V4Heatmap,
+  V4RankedBars,
+} from "@/components/v4/charts";
 
-export default async function SiteCrawlersPage({
+export const dynamic = "force-dynamic";
+
+export default async function ClientCrawlersPage({
   params,
   searchParams,
 }: {
   params: Promise<{ siteId: string }>;
-  searchParams: Promise<{ days?: string; hideUnverified?: string }>;
+  searchParams: Promise<{ days?: string }>;
 }) {
-  const { siteId } = await params;
-  const sp = await searchParams;
-  const days = sp.days === "7" ? 7 : 28;
-  const hideUnverified = sp.hideUnverified === "true";
-  const user = await getCurrentUser();
+  const [{ siteId }, sp, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
+  const days = Number(sp.days ?? 28) || 28;
+  const data = await getV4ClientBundle(user, siteId, days);
+  const { topBar, connections, fourTool, botMatrix, cfUrlStats, pages } = data;
 
-  let header;
-  let crawlers;
-  try {
-    [header, crawlers] = await Promise.all([
-      getSiteHeader(user, siteId),
-      getCrawlerAnalytics(user, siteId, { days, hideUnverified }),
-    ]);
-  } catch {
-    notFound();
+  if (!connections.cfConnected) {
+    return (
+      <div className="space-y-4">
+        <ClientTopBar {...topBar} />
+        <V4UnavailableCard title="Cloudflare Crawlers & Edge" source="cloudflare" />
+      </div>
+    );
   }
 
-  const maxBotReqs = Math.max(1, ...crawlers.bots.map((b) => b.requests));
-  const respTotal = Math.max(1, crawlers.responses.total);
+  const cf = fourTool.cloudflare;
+  const botHits = new Map<string, number>();
+  let okHits = 0;
+  let redirectHits = 0;
+  let errorHits = 0;
+
+  for (const u of cfUrlStats) {
+    const bMap = parseBotBreakdown(u.botBreakdownJson);
+    for (const [bName, bCount] of Object.entries(bMap)) {
+      botHits.set(bName, (botHits.get(bName) ?? 0) + bCount);
+    }
+    if (u.statusCode >= 400) errorHits += u.requests;
+    else if (u.statusCode >= 300) redirectHits += u.requests;
+    else okHits += u.requests;
+  }
+
+  const totalBotSample = okHits + redirectHits + errorHits;
+  const errorRatePct =
+    totalBotSample > 0 ? ((errorHits / totalBotSample) * 100).toFixed(1) : "0.0";
+
+  const googlebotUrls = new Set(
+    cfUrlStats
+      .filter((u) => {
+        const bMap = parseBotBreakdown(u.botBreakdownJson);
+        return Object.keys(bMap).some((k) => k.toLowerCase().includes("google"));
+      })
+      .map((u) => u.url)
+  );
+  const importantNotVisited = pages.topPages
+    .filter((p) => p.clicks > 0 && !googlebotUrls.has(p.pageUrl))
+    .slice(0, 5);
 
   return (
-    <div className="space-y-5">
-      <SiteSubNav
-        siteId={siteId}
-        clientName={header.clientName}
-        hostname={header.hostname}
-        gscProperty={header.gscProperty}
-        openAlertsCount={header.openAlertsCount}
-        activeTab="crawlers"
-      />
+    <div className="space-y-4">
+      <ClientTopBar {...topBar} />
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-white border border-slate-200 rounded-lg px-3.5 py-2">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center bg-slate-100 rounded-md p-0.5">
-            {[7, 28].map((d) => (
-              <Link
-                key={d}
-                href={`/sites/${siteId}/crawlers?days=${d}&hideUnverified=${hideUnverified}`}
-                className={`px-2.5 py-1 rounded text-xs font-medium ${
-                  days === d
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Last {d}d
-              </Link>
-            ))}
-          </div>
-          <span className="text-slate-600">
-            <strong>{formatNumber(crawlers.totalRequests)}</strong> bot requests · 180-day
-            retention policy
-          </span>
-        </div>
-
-        <Link
-          href={`/sites/${siteId}/crawlers?days=${days}&hideUnverified=${!hideUnverified}`}
-          className={`px-3 py-1 rounded-md border font-medium transition-colors ${
-            hideUnverified
-              ? "bg-teal-600 text-white border-teal-600"
-              : "bg-white text-slate-700 border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          {hideUnverified ? "Showing verified bots only" : "Hide unverified bots"}
-        </Link>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+        <V4KpiTile
+          label="Edge requests"
+          value={formatCompact(cf.metrics.totalRequests)}
+          deltaPct={cf.deltas.requestsPct}
+          source="cloudflare"
+          href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+        />
+        <V4KpiTile
+          label="Bot visits"
+          value={formatCompact(cf.metrics.totalBotRequests)}
+          source="cloudflare"
+          href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+        />
+        <V4KpiTile
+          label="AI bot reads"
+          value={formatCompact(cf.metrics.aiBotRequests)}
+          deltaPct={cf.deltas.requestsPct}
+          source="ai"
+          href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+        />
+        <V4KpiTile
+          label="Bot error rate"
+          value={`${errorRatePct}%`}
+          source="cloudflare"
+          href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+        />
+        <V4KpiTile
+          label="Unique URLs"
+          value={formatCompact(cfUrlStats.length)}
+          source="cloudflare"
+          href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+        />
       </div>
 
-      {/* Category KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Search Engines</div>
-          <div className="text-2xl font-semibold tabular-nums text-slate-900 mt-1">
-            {formatNumber(crawlers.categoryTotals.SEARCH ?? 0)}
-          </div>
-          <div className="text-[11px] text-slate-400">Googlebot · Bingbot · Applebot</div>
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-7">
+          <V4Card
+            title="Can bots open your pages?"
+            source="cloudflare"
+            href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+            footerText="Green = 200 OK · Amber = some errors · Red = blocked"
+          >
+            <V4Heatmap
+              rows={botMatrix.rows}
+              columns={botMatrix.columns.length > 0 ? botMatrix.columns : ["Root"]}
+              cells={botMatrix.cells}
+            />
+          </V4Card>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">AI Assistants</div>
-          <div className="text-2xl font-semibold tabular-nums text-teal-700 mt-1">
-            {formatNumber(crawlers.categoryTotals.AI_ASSISTANT ?? 0)}
-          </div>
-          <div className="text-[11px] text-slate-400">
-            ChatGPT-User · ClaudeBot · PerplexityBot
-          </div>
+
+        <div className="col-span-12 lg:col-span-5">
+          <V4Card
+            title="Wasted bot visits"
+            source="cloudflare"
+            href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+            footerText="Useful 200 vs redirects & errors"
+          >
+            <V4Donut
+              centerLabel="Hits"
+              segments={[
+                { label: "200 OK (useful)", value: okHits, color: "#2E9E66" },
+                { label: "3xx Redirects", value: redirectHits, color: "#C98A12" },
+                { label: "4xx / 5xx Errors", value: errorHits, color: "#D9442B" },
+              ]}
+            />
+          </V4Card>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">AI Training</div>
-          <div className="text-2xl font-semibold tabular-nums text-indigo-700 mt-1">
-            {formatNumber(crawlers.categoryTotals.AI_TRAINING ?? 0)}
-          </div>
-          <div className="text-[11px] text-slate-400">GPTBot</div>
+      </div>
+
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="Who visits"
+            source="cloudflare"
+            href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+            footerText="Verified crawlers & AI bots"
+          >
+            <V4RankedBars
+              barColor="#C98A12"
+              rows={Array.from(botHits.entries())
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 6)
+                .map(([bot, hits]) => ({
+                  label: bot,
+                  value: hits,
+                }))}
+            />
+          </V4Card>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">SEO Tools & Other</div>
-          <div className="text-2xl font-semibold tabular-nums text-slate-700 mt-1">
-            {formatNumber(
-              (crawlers.categoryTotals.SEO_TOOL ?? 0) +
-                (crawlers.categoryTotals.OTHER ?? 0)
+
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="Important pages not visited"
+            source="cloudflare"
+            href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
+            footerText="Top Google pages with 0 recent Googlebot hits"
+          >
+            {importantNotVisited.length > 0 ? (
+              <V4RankedBars
+                barColor="#3B6FD8"
+                rows={importantNotVisited.map((p) => ({
+                  label: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+                  value: p.clicks,
+                  displayValue: `${p.clicks} Google clicks`,
+                }))}
+              />
+            ) : (
+              <div className="text-[12px] text-[#17683F] py-4">
+                Googlebot is actively visiting your top-performing pages.
+              </div>
             )}
-          </div>
-          <div className="text-[11px] text-slate-400">AhrefsBot & other crawlers</div>
+          </V4Card>
         </div>
-      </div>
-
-      {/* Daily Requests Trend */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <h2 className="text-sm font-semibold text-slate-900 mb-3">
-          Daily Crawler Requests ({days}d)
-        </h2>
-        <TrendChart data={crawlers.dailySeries} />
-      </div>
-
-      {/* Who's Crawling + HTTP Responses */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Bot className="h-4 w-4 text-teal-600" />
-            Who&apos;s Crawling ({crawlers.bots.length} bot families)
-          </div>
-          <div className="space-y-3">
-            {crawlers.bots.map((b) => (
-              <div key={b.botFamily} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-900">{b.botFamily}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                      {b.botCategory}
-                    </span>
-                    {b.verified ? (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-700 font-medium">
-                        <CheckCircle2 className="h-3 w-3" /> Verified IP
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 font-medium">
-                        <ShieldAlert className="h-3 w-3" /> Unverified
-                      </span>
-                    )}
-                  </div>
-                  <span className="tabular-nums font-semibold text-slate-900">
-                    {formatNumber(b.requests)} reqs
-                  </span>
-                </div>
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-teal-600 rounded-full"
-                    style={{
-                      width: `${Math.max(4, (b.requests / maxBotReqs) * 100)}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">
-            HTTP Status Responses ({formatNumber(crawlers.responses.total)})
-          </h2>
-          <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-100">
-            <div
-              className="bg-emerald-500"
-              style={{ width: `${(crawlers.responses.status2xx / respTotal) * 100}%` }}
-            />
-            <div
-              className="bg-amber-400"
-              style={{ width: `${(crawlers.responses.status3xx / respTotal) * 100}%` }}
-            />
-            <div
-              className="bg-rose-500"
-              style={{ width: `${(crawlers.responses.status4xx / respTotal) * 100}%` }}
-            />
-            <div
-              className="bg-purple-600"
-              style={{ width: `${(crawlers.responses.status5xx / respTotal) * 100}%` }}
-            />
-          </div>
-          <div className="space-y-2 text-xs tabular-nums">
-            <div className="flex justify-between">
-              <span className="text-emerald-700 font-medium">2xx Successful</span>
-              <span>
-                <strong>{formatNumber(crawlers.responses.status2xx)}</strong> (
-                {formatPercent(crawlers.responses.status2xx / respTotal)})
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-amber-700 font-medium">3xx Redirects</span>
-              <span>
-                <strong>{formatNumber(crawlers.responses.status3xx)}</strong> (
-                {formatPercent(crawlers.responses.status3xx / respTotal)})
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-rose-700 font-medium">4xx Not Found / Blocked</span>
-              <span>
-                <strong>{formatNumber(crawlers.responses.status4xx)}</strong> (
-                {formatPercent(crawlers.responses.status4xx / respTotal)})
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-purple-700 font-medium">5xx Server Errors</span>
-              <span>
-                <strong>{formatNumber(crawlers.responses.status5xx)}</strong> (
-                {formatPercent(crawlers.responses.status5xx / respTotal)})
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Top Crawled URLs */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between text-sm font-semibold text-slate-900">
-          <span>Most Crawled URLs ({crawlers.urls.length})</span>
-          {crawlers.totalRequests === 0 && (
-            <Link href="/connect" className="text-xs font-semibold text-teal-700 hover:underline">
-              Connect Cloudflare / Server Logs →
-            </Link>
-          )}
-        </div>
-        {crawlers.urls.length === 0 ? (
-          <div className="p-6 text-xs text-slate-600 space-y-2">
-            <div className="font-semibold text-slate-900">
-              First-Party AI &amp; Search Crawler Intelligence Ready
-            </div>
-            <p>
-              Send your client our pre-selected read-only Cloudflare log template (or stream Nginx, Apache, or AWS CloudFront logs) to unlock live per-URL tracking for Googlebot, GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot, and Bingbot.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="font-semibold text-slate-800">AI Citation &amp; Views</div>
-                <div className="text-[11px] text-slate-500 mt-0.5">See which pages and content groups AI assistants cite most.</div>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="font-semibold text-slate-800">Blocked Bot Detection</div>
-                <div className="text-[11px] text-slate-500 mt-0.5">Catch 403/404/5xx errors stopping AI and search bots.</div>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="font-semibold text-slate-800">Verified IP Filtering</div>
-                <div className="text-[11px] text-slate-500 mt-0.5">Separate official bots from unverified scrapers automatically.</div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 uppercase">
-                  <th className="py-2.5 px-4">URL</th>
-                  <th className="py-2.5 px-3 text-right">Requests</th>
-                  <th className="py-2.5 px-3 text-right">Change</th>
-                  <th className="py-2.5 px-3 text-right">Status</th>
-                  <th className="py-2.5 px-3">Google Index</th>
-                  <th className="py-2.5 px-3 text-right">AI Views</th>
-                  <th className="py-2.5 px-4 text-right">Last Crawled</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {crawlers.urls.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 font-mono text-slate-800">{u.url}</td>
-                    <td className="py-2.5 px-3 text-right tabular-nums font-semibold">
-                      {formatNumber(u.requests)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-right tabular-nums font-semibold ${
-                        u.changePct >= 0 ? "text-emerald-700" : "text-rose-700"
-                      }`}
-                    >
-                      {formatDeltaPercent(u.changePct)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums">
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-semibold ${
-                          u.statusCode === 200
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-rose-50 text-rose-700"
-                        }`}
-                      >
-                        {u.statusCode}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600">{u.googleIndexStatus}</td>
-                    <td className="py-2.5 px-3 text-right tabular-nums font-medium text-teal-700">
-                      {formatNumber(u.aiViews)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right text-slate-400">
-                      {formatRelativeTime(u.lastCrawledAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     </div>
   );

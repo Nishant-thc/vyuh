@@ -29,20 +29,21 @@ export default async function AdminPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 flex items-center gap-2">
-          <Shield className="h-6 w-6 text-teal-600" />
-          Administration & Access Control
+        <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
+          SETUP · TEAM &amp; ACCESS
+        </div>
+        <h1 className="font-serif-display text-[34px] leading-tight text-[#141413]">
+          Team
         </h1>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Single-agency multi-client permissions, Google/SERP source connections, and
-          module feature flags.
+        <p className="text-[14px] text-[#5C5B55] mt-0.5">
+          Agency members, client access assignments, and Remote MCP session governance.
         </p>
       </div>
 
       {/* Users & Client Permissions */}
       <AdminDedupeCard isOwner={user.role === "OWNER"} />
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">
             Team Members, Client Isolation & MCP Sessions

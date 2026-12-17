@@ -1,11 +1,39 @@
 import type { Metadata } from "next";
+import { Inter, Newsreader, JetBrains_Mono, Doto } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 
+const inter = Inter({
+  subsets: ["latin"],
+  variable: "--font-inter",
+  display: "swap",
+});
+
+const newsreader = Newsreader({
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  variable: "--font-newsreader",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono-code",
+  display: "swap",
+});
+
+const doto = Doto({
+  subsets: ["latin"],
+  weight: ["700", "900"],
+  variable: "--font-doto",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "O+ SEO Hub — Agency SEO Intelligence & Remote MCP Platform",
+  title: "Vyuh — SEO & GEO Intelligence Operating System",
   description:
-    "O Positive multi-client SEO intelligence, Brand Presence, and MCP-native data platform for agency teams working with Claude.",
+    "Visual-first multi-client SEO, AI visibility, and remote MCP intelligence platform for agency teams.",
 };
 
 export default function RootLayout({
@@ -14,8 +42,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className="antialiased min-h-screen bg-slate-50 text-slate-900">
+    <html
+      lang="en"
+      className={`${inter.variable} ${newsreader.variable} ${jetbrainsMono.variable} ${doto.variable}`}
+    >
+      <body className="antialiased min-h-screen bg-[#F5F3EE] text-[#141413] font-sans">
         <AppShell>{children}</AppShell>
       </body>
     </html>
