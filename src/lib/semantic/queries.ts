@@ -352,13 +352,18 @@ export async function getPortfolioSummary(
       };
     });
 
-    const clicksDeltaPct = computeDeltaPct(current.clicks, previous.clicks);
+    const hasAdequateBaseline = prevRows.length >= Math.floor(win.days * 0.9);
+    const clicksDeltaPct = hasAdequateBaseline
+      ? computeDeltaPct(current.clicks, previous.clicks)
+      : 0;
     const trendStatus: "Growing" | "Steady" | "Declining" =
-      clicksDeltaPct >= 5
-        ? "Growing"
-        : clicksDeltaPct <= -5
-          ? "Declining"
-          : "Steady";
+      !hasAdequateBaseline
+        ? "Steady"
+        : clicksDeltaPct >= 5
+          ? "Growing"
+          : clicksDeltaPct <= -5
+            ? "Declining"
+            : "Steady";
 
     rows.push({
       siteId: site.id,
@@ -586,7 +591,13 @@ export async function getSiteOverview(
     }),
     provenance: {
       source: `Google Search Console (${searchType})`,
-      dateRange: `${win.currentStart} to ${win.currentEnd}`,
+      dateRange:
+        currDaily.length > 0
+          ? `${currDaily[0].date} to ${currDaily[currDaily.length - 1].date}`
+          : `${win.currentStart} to ${win.currentEnd}`,
+      requestedRange: `${win.currentStart} to ${win.currentEnd}`,
+      coverageDays: currDaily.length,
+      requestedDays: win.days,
       comparisonRange: `${win.previousStart} to ${win.previousEnd}`,
       includeProvisional,
       provisionalDaysExcludedNote: includeProvisional

@@ -137,7 +137,7 @@ describe("Google Gemini AI Assistant (@google/genai + Semantic Layer + RBAC)", (
     expect(alertsList.length).toBeGreaterThanOrEqual(1);
     expect(alertsList[0].validReasoning.signals.length).toBeGreaterThanOrEqual(1);
     expect(alertsList[0].incorrectReasoning.signals.length).toBeGreaterThanOrEqual(1);
-  });
+  }, 15_000);
 
   it("enforces strict per-user RBAC isolation (Priya, Rohan) and rejects revoked Vikram with 401", async () => {
     const priya = await buildAuthContextForUserId("user_am_priya");

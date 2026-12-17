@@ -43,6 +43,11 @@ export async function POST(request: Request) {
       alertId?: string;
       opportunityId?: string;
       moduleContext?: string;
+      screenContext?: {
+        page?: string;
+        cardOpen?: string | null;
+        filters?: Record<string, string | number | boolean | undefined>;
+      };
     };
 
     if (!body.siteId || !body.question?.trim()) {
@@ -78,6 +83,7 @@ export async function POST(request: Request) {
         alertId: body.alertId,
         opportunityId: body.opportunityId,
         moduleContext: body.moduleContext,
+        screenContext: body.screenContext,
       });
 
       if (geminiRes.ok) {
@@ -92,6 +98,7 @@ export async function POST(request: Request) {
           metadata: {
             question: body.question.slice(0, 120),
             mode: "GEMINI",
+            intent: geminiRes.intent,
             model: geminiRes.model,
             toolsCalled: geminiRes.toolsCalled.map((t) => t.tool),
           },
@@ -99,6 +106,8 @@ export async function POST(request: Request) {
 
         return NextResponse.json({
           answer: geminiRes.answer,
+          intent: geminiRes.intent,
+          envelope: geminiRes.envelope,
           mode: "GEMINI",
           model: geminiRes.model,
           endpoint: "google-gemini",

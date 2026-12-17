@@ -891,8 +891,9 @@ export async function executeMcpTool(
         offset: typeof args.offset === "number" ? args.offset : 0,
       });
       dateRange = keywords.dateRange;
+      const kwLimit = typeof args.limit === "number" ? args.limit : 20;
       const strikingDistance = args.includeStrikingDistance
-        ? await getStrikingDistanceReport(user, siteId, { days, limit: 15 })
+        ? await getStrikingDistanceReport(user, siteId, { days, limit: kwLimit })
         : undefined;
       result = {
         ...keywords,
@@ -1329,5 +1330,30 @@ export async function executeMcpTool(
     metadata: { clientApp },
   });
 
-  return result;
+  return sanitizeMcpPayload(result);
+}
+
+const SENSITIVE_MCP_KEYS = new Set([
+  "logIngestTokenHash",
+  "encryptedCredentials",
+  "tokenEncryptedRef",
+  "passwordHash",
+]);
+
+function sanitizeMcpPayload(value: unknown, seen = new WeakSet()): unknown {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Date) return value.toISOString();
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeMcpPayload(item, seen));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_MCP_KEYS.has(k)) continue;
+    out[k] = sanitizeMcpPayload(v, seen);
+  }
+  return out;
 }

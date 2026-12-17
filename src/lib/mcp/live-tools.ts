@@ -49,9 +49,9 @@ export async function executeGscLiveQuery(
   const encodedProp = encodeURIComponent(site.gscProperty);
   const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedProp}/searchAnalytics/query`;
 
-  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 1000)));
+  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 25)));
   const baseBody = {
-    dimensions: args.dimensions ?? ["query"],
+    dimensions: args.dimensions ?? [],
     searchType: args.searchType ?? "web",
     dataState: args.dataState ?? "final",
     aggregationType: args.aggregationType ?? "auto",

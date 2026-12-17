@@ -143,8 +143,13 @@ export function classifyQueryDeterministic(
   }
   if (queryArchetypes.length === 0) queryArchetypes.push("Other");
 
-  // 4. Brand Association (word-boundary safe!)
-  const matchedBrand = (input.brandedTerms ?? []).find((t) => hasWordMatch(q, t));
+  // 4. Brand Association (word-boundary safe, with spaced/spaceless brand variant support)
+  const qNoSpace = q.replace(/\s+/g, "");
+  const matchedBrand = (input.brandedTerms ?? []).find((t) => {
+    if (hasWordMatch(q, t)) return true;
+    const tNoSpace = t.trim().toLowerCase().replace(/\s+/g, "");
+    return tNoSpace.length >= 4 && qNoSpace.includes(tNoSpace);
+  });
   const matchedCompetitor = (input.competitors ?? []).find((c) => hasWordMatch(q, c));
 
   let brandClassification = "Non-branded";

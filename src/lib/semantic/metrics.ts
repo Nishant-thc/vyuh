@@ -160,10 +160,13 @@ export function computeHiddenQueryGap(
 export function classifyBrandedQuery(query: string, brandedTerms: string[]): boolean {
   const normalized = query.trim().toLowerCase();
   if (!normalized || brandedTerms.length === 0) return false;
+  const normalizedNoSpace = normalized.replace(/\s+/g, "");
   return brandedTerms.some((term) => {
     const clean = term.trim().toLowerCase();
     if (!clean) return false;
-    return normalized.includes(clean);
+    if (normalized.includes(clean)) return true;
+    const cleanNoSpace = clean.replace(/\s+/g, "");
+    return cleanNoSpace.length >= 4 && normalizedNoSpace.includes(cleanNoSpace);
   });
 }
 

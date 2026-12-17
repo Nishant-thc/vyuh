@@ -463,7 +463,10 @@ export async function getFourToolSiteOverview(
       where: { siteId, date: { gte: minDate } },
     }),
     prisma.ga4LandingPageFact.findMany({
-      where: { siteId },
+      where: {
+        siteId,
+        date: { gte: win.currentStart, lte: win.currentEnd },
+      },
       orderBy: { sessions: "desc" },
     }),
     prisma.cloudflareEdgeDailyFact.findMany({
@@ -788,17 +791,36 @@ export async function getFourToolSiteOverview(
       revenuePct: computeDeltaPct(ga4CurrTotals.revenue, ga4PrevTotals.revenue),
     },
     channels: ga4Channels,
-    topLandingPages: ga4LandingPages
-      .filter((p) => !p.is404)
-      .slice(0, topLimit)
-      .map((p) => ({
-        pagePath: p.pagePath,
-        pageTitle: p.pageTitle,
-        sessions: p.sessions,
-        keyEvents: p.keyEvents,
-        is404: p.is404,
-      })),
-    notFoundPagesCount: ga4LandingPages.filter((p) => p.is404).length,
+    topLandingPages: (() => {
+      const lpMap = new Map<
+        string,
+        { pagePath: string; pageTitle: string; sessions: number; keyEvents: number; is404: boolean }
+      >();
+      for (const p of ga4LandingPages) {
+        const cur = lpMap.get(p.pagePath);
+        if (cur) {
+          cur.sessions += p.sessions;
+          cur.keyEvents += p.keyEvents;
+          cur.is404 = cur.is404 || p.is404;
+          if (!cur.pageTitle && p.pageTitle) cur.pageTitle = p.pageTitle;
+        } else {
+          lpMap.set(p.pagePath, {
+            pagePath: p.pagePath,
+            pageTitle: p.pageTitle,
+            sessions: p.sessions,
+            keyEvents: p.keyEvents,
+            is404: p.is404,
+          });
+        }
+      }
+      return Array.from(lpMap.values())
+        .filter((p) => !p.is404)
+        .sort((a, b) => b.sessions - a.sessions)
+        .slice(0, topLimit);
+    })(),
+    notFoundPagesCount: new Set(
+      ga4LandingPages.filter((p) => p.is404).map((p) => p.pagePath)
+    ).size,
   };
 
   // ---------- 3. CLOUDFLARE EDGE & BOTS ----------
@@ -1122,16 +1144,22 @@ export async function getFourToolPortfolioOverview(
     orderBy: [{ pinned: "desc" }, { hostname: "asc" }],
   });
 
-  const siteOverviews = await Promise.all(
-    sites.map((s) =>
-      getFourToolSiteOverview(user, s.id, {
-        ...options,
-        sources: requestedSources,
-        includePreliminary,
-        topLimit,
-      })
-    )
-  );
+  // Batch per-site queries (concurrency 2) so Prisma's 5-connection pool never times out
+  const siteOverviews: Awaited<ReturnType<typeof getFourToolSiteOverview>>[] = [];
+  for (let i = 0; i < sites.length; i += 2) {
+    const batch = sites.slice(i, i + 2);
+    const batchRes = await Promise.all(
+      batch.map((s) =>
+        getFourToolSiteOverview(user, s.id, {
+          ...options,
+          sources: requestedSources,
+          includePreliminary,
+          topLimit,
+        })
+      )
+    );
+    siteOverviews.push(...batchRes);
+  }
 
   const uniqueClients = new Set(sites.map((s) => s.clientId));
   const first = siteOverviews[0];
