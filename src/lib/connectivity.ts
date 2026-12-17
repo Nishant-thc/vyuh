@@ -40,6 +40,7 @@ export interface ServiceCheckResult {
     | "bing"
     | "database"
     | "google_oauth"
+    | "gemini"
     | "serp_provider"
     | "encryption_key"
     | "remote_mcp"
@@ -124,7 +125,8 @@ export function redactSensitiveStrings(input: string): string {
   return input
     .replace(/(apikey|api_key|key|token|secret|password)=([^&\s"']+)/gi, "$1=[REDACTED]")
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/(CF-Access-Client-Secret)\s*[:=]\s*[^\s,"']+/gi, "$1:[REDACTED]")
+    .replace(/(CF-Access-Client-Secret|x-goog-api-key)\s*[:=]\s*[^\s,"']+/gi, "$1:[REDACTED]")
+    .replace(/AIza[0-9A-Za-z_-]{12,}/g, "AIza[REDACTED]")
     .replace(/(postgres(?:ql)?:\/\/)([^:\s@]+):([^@\s]+)@/gi, "$1$2:[REDACTED]@")
     .replace(/oplus_mcp_[a-zA-Z0-9_]+/g, "oplus_mcp_[REDACTED]");
 }
@@ -1551,6 +1553,189 @@ export async function checkRemoteMcpReadiness(
   };
 }
 
+/**
+ * Verifies Google Gemini API key presence, active model configuration, and endpoint reachability
+ * without ever logging or returning `GEMINI_API_KEY`.
+ */
+export async function checkGeminiConnectivity(
+  opts: ConnectivityCheckOptions = {}
+): Promise<ServiceCheckResult> {
+  const checkedAt = new Date().toISOString();
+  const env = opts.env ?? process.env;
+  const fetchFn = opts.fetchFn ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 4500;
+  const probeNetwork = opts.probeNetwork ?? true;
+
+  const apiKey = (env.GEMINI_API_KEY ?? "").trim();
+  const model = (env.GEMINI_MODEL ?? "gemini-4-hydrogen").trim() || "gemini-4-hydrogen";
+
+  if (!apiKey) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "demo_mode",
+      mode: "demo",
+      latencyMs: 0,
+      checkedAt,
+      summary: `GEMINI_API_KEY is not configured; AI Assistant is using deterministic semantic fallback (configured default model: ${model}).`,
+      details: {
+        apiKeyConfigured: false,
+        configuredModel: model,
+        fallbackActive: true,
+      },
+      remediation: [
+        "Set GEMINI_API_KEY in server environment variables (.env) to enable live Google Gemini reasoning.",
+        "Optionally set GEMINI_MODEL (default: gemini-4-hydrogen, e.g. gemini-4-neon or gemini-4-carbon).",
+      ],
+    };
+  }
+
+  if (!probeNetwork) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "connected",
+      mode: "live",
+      latencyMs: 0,
+      checkedAt,
+      summary: `GEMINI_API_KEY configured for model ${model} (network probe skipped).`,
+      details: {
+        apiKeyConfigured: true,
+        configuredModel: model,
+        networkProbeSkipped: true,
+      },
+      remediation: [],
+    };
+  }
+
+  const probe = await fetchWithTimeout(
+    fetchFn,
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=5",
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "x-goog-api-key": apiKey,
+      },
+    },
+    timeoutMs
+  );
+
+  if (!probe.res) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "unreachable",
+      mode: "live",
+      latencyMs: probe.latencyMs,
+      checkedAt,
+      summary: probe.timedOut
+        ? `Google Gemini API timed out after ${timeoutMs}ms.`
+        : `Google Gemini API unreachable: ${probe.error ?? "network error"}.`,
+      details: {
+        apiKeyConfigured: true,
+        configuredModel: model,
+        timedOut: probe.timedOut,
+      },
+      remediation: [
+        "Verify outbound HTTPS access to generativelanguage.googleapis.com.",
+        "AI Assistant will gracefully fall back to deterministic semantic reasoning while offline.",
+      ],
+    };
+  }
+
+  if (probe.res.status === 401 || probe.res.status === 403) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "misconfigured",
+      mode: "live",
+      latencyMs: probe.latencyMs,
+      checkedAt,
+      summary: `Google Gemini API rejected GEMINI_API_KEY (HTTP ${probe.res.status}).`,
+      details: {
+        apiKeyConfigured: true,
+        configuredModel: model,
+        httpStatus: probe.res.status,
+      },
+      remediation: [
+        "Verify GEMINI_API_KEY in Google AI Studio and confirm the Generative Language API is enabled.",
+        "Rotate GEMINI_API_KEY in your server environment variables without exposing it to the client.",
+      ],
+    };
+  }
+
+  if (probe.res.status === 429) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "degraded",
+      mode: "live",
+      latencyMs: probe.latencyMs,
+      checkedAt,
+      summary: `Google Gemini API rate limit or quota reached (HTTP 429) for model ${model}.`,
+      details: {
+        apiKeyConfigured: true,
+        configuredModel: model,
+        httpStatus: 429,
+      },
+      remediation: [
+        "Check Gemini API quota / billing limits or switch GEMINI_MODEL to a higher-throughput tier.",
+      ],
+    };
+  }
+
+  if (!probe.res.ok) {
+    return {
+      id: "gemini",
+      name: "Google Gemini AI",
+      category: "cloud",
+      status: "degraded",
+      mode: "live",
+      latencyMs: probe.latencyMs,
+      checkedAt,
+      summary: `Google Gemini API returned HTTP ${probe.res.status} for model ${model}.`,
+      details: {
+        apiKeyConfigured: true,
+        configuredModel: model,
+        httpStatus: probe.res.status,
+      },
+      remediation: ["Inspect Google AI service status and retry connectivity check."],
+    };
+  }
+
+  let modelsCount = 0;
+  try {
+    const json = (await probe.res.json()) as { models?: Array<{ name?: string }> };
+    modelsCount = Array.isArray(json.models) ? json.models.length : 0;
+  } catch {
+    modelsCount = 0;
+  }
+
+  return {
+    id: "gemini",
+    name: "Google Gemini AI",
+    category: "cloud",
+    status: "connected",
+    mode: "live",
+    latencyMs: probe.latencyMs,
+    checkedAt,
+    summary: `Google Gemini API verified (${probe.latencyMs}ms) — active model: ${model}.`,
+    details: {
+      apiKeyConfigured: true,
+      configuredModel: model,
+      httpStatus: probe.res.status,
+      modelsReturned: modelsCount,
+    },
+    remediation: [],
+  };
+}
+
 export function summarizeOverallStatus(
   checks: ServiceCheckResult[]
 ): { overallStatus: ConnectivityStatus; counts: Record<ConnectivityStatus, number> } {
@@ -1608,6 +1793,7 @@ export async function runSystemConnectivityChecks(
     checkBingConnectivity(opts, dbResult),
     checkDatabaseConnectivity(opts, dbResult),
     checkGoogleConnectivity(opts, dbResult),
+    checkGeminiConnectivity(opts),
     checkSerpAndCloudProviders(opts, dbResult),
     checkEncryptionKeyHealth(opts),
     checkRemoteMcpReadiness(opts),
@@ -1621,6 +1807,7 @@ export async function runSystemConnectivityChecks(
     { id: "bing", name: "Bing Webmaster Tools", category: "bing" },
     { id: "database", name: "Cloud & Operational Database", category: "database" },
     { id: "google_oauth", name: "Google APIs & OAuth (GSC / GA4 / GBP)", category: "cloud" },
+    { id: "gemini", name: "Google Gemini AI", category: "cloud" },
     { id: "serp_provider", name: "SERP Provider, CrUX & Cloudflare", category: "cloud" },
     { id: "encryption_key", name: "Credential Vault & KMS Key", category: "security" },
     { id: "remote_mcp", name: "Remote MCP & OAuth Metadata", category: "mcp" },

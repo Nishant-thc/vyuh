@@ -89,13 +89,20 @@ interface PlatformHealthFinding {
   issues: Array<{ code: string; severity: string; summary: string; detail: string }>;
 }
 
+interface GeminiStatusInfo {
+  status: "connected" | "missing_key" | "invalid_key" | "rate_limited" | "error";
+  model: string;
+  message: string;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   templateName?: string;
-  mode?: "LOCAL_LLM" | "DATA_FIRST_FALLBACK";
+  mode?: "GEMINI" | "LOCAL_LLM" | "DATA_FIRST_FALLBACK";
   model?: string;
+  geminiStatus?: GeminiStatusInfo | null;
   executionPlan?: ExecutionStep[];
   webRca?: WebRcaResult | null;
   populatedTable?: PopulatedTable | null;
@@ -201,6 +208,8 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
+  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
   const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("qwen2.5:3b");
   const [ollamaApiKey, setOllamaApiKey] = useState("");
@@ -215,6 +224,23 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
       setSelectedSiteId(match[1]);
     }
   }, [pathname, sites]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/ai/gemini/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { configured?: boolean; model?: string } | null) => {
+        if (!active || !d) return;
+        setGeminiConfigured(Boolean(d.configured));
+        if (d.model) setGeminiModel(d.model);
+      })
+      .catch(() => {
+        if (active) setGeminiConfigured(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -362,8 +388,9 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
       });
       const json = (await res.json()) as {
         answer?: string;
-        mode?: "LOCAL_LLM" | "DATA_FIRST_FALLBACK";
+        mode?: "GEMINI" | "LOCAL_LLM" | "DATA_FIRST_FALLBACK";
         model?: string;
+        geminiStatus?: GeminiStatusInfo | null;
         executionPlan?: ExecutionStep[];
         webRca?: WebRcaResult | null;
         populatedTable?: PopulatedTable | null;
@@ -382,6 +409,7 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
           content: json.answer ?? json.error ?? "Unable to generate investigation.",
           mode: json.mode,
           model: json.model,
+          geminiStatus: json.geminiStatus ?? null,
           executionPlan: json.executionPlan,
           webRca: json.webRca,
           populatedTable: json.populatedTable,
@@ -391,7 +419,12 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
           isConversationalMeta: json.isConversationalMeta,
         },
       ]);
-      if (json.mode === "LOCAL_LLM") setOllamaStatus("online");
+      if (json.mode === "GEMINI") {
+        setGeminiConfigured(true);
+        if (json.model) setGeminiModel(json.model);
+      } else if (json.mode === "LOCAL_LLM") {
+        setOllamaStatus("online");
+      }
     } catch {
       setMessages((prev) => [
         ...prev,
@@ -486,16 +519,22 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                   O+ SEO Strategist AI
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                      ollamaStatus === "online"
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-slate-800 text-teal-300"
+                      geminiConfigured
+                        ? "bg-sky-500/20 text-sky-200 border border-sky-400/30"
+                        : ollamaStatus === "online"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-slate-800 text-teal-300"
                     }`}
                   >
-                    {ollamaStatus === "online" ? `Ollama · ${ollamaModel}` : "6-Pattern RCA Engine"}
+                    {geminiConfigured
+                      ? `Gemini · ${geminiModel}`
+                      : ollamaStatus === "online"
+                        ? `Ollama · ${ollamaModel}`
+                        : "Semantic Fallback Engine"}
                   </span>
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
-                  Anomaly Detection · Root Cause Diagnosis · Google Updates &amp; News · Templates
+                  Google Gemini · GSC (Final + Fresh) · GA4 · Cloudflare · Bing · Two-Sided Alerts
                 </div>
               </div>
             </div>
@@ -548,12 +587,36 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
             )}
           </div>
 
-          {/* Ollama Connection Settings */}
+          {/* AI Engine & Connection Settings */}
           {showSettings && (
-            <div className="p-3.5 border-b border-slate-200 bg-white space-y-2.5 text-xs">
+            <div className="p-3.5 border-b border-slate-200 bg-white space-y-3 text-xs">
+              {/* Google Gemini Server-Side Config Status */}
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-sky-600" /> Google Gemini (Primary AI)
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                      geminiConfigured
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {geminiConfigured ? `Connected · ${geminiModel}` : "Key Not Set (Fallback Active)"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-snug">
+                  Configured server-side via <code className="font-mono">GEMINI_API_KEY</code> and{" "}
+                  <code className="font-mono">GEMINI_MODEL</code> (currently{" "}
+                  <strong className="text-slate-800">{geminiModel}</strong>). Keys are never
+                  exposed to the browser.
+                </p>
+              </div>
+
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-900 flex items-center gap-1.5">
-                  <Cpu className="h-3.5 w-3.5 text-teal-600" /> Ollama Connection Settings
+                  <Cpu className="h-3.5 w-3.5 text-teal-600" /> Optional Local Ollama Fallback
                 </span>
                 <button
                   type="button"
@@ -674,7 +737,40 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                   ) : (
                     <div className="space-y-3">
                       {/* 1. Direct Answer to User's Exact Question (ALWAYS rendered first!) */}
-                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+                      {m.geminiStatus && m.geminiStatus.status !== "connected" && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-start gap-2">
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            <strong>Gemini fallback ({m.geminiStatus.model}):</strong>{" "}
+                            {m.geminiStatus.message}
+                          </span>
+                        </div>
+                      )}
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-2">
+                        {m.mode && (
+                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 text-[10px]">
+                            <span
+                              className={`inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-full ${
+                                m.mode === "GEMINI"
+                                  ? "bg-sky-50 text-sky-800 border border-sky-200"
+                                  : m.mode === "LOCAL_LLM"
+                                    ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                    : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {m.mode === "GEMINI"
+                                ? `Google Gemini · ${m.model ?? geminiModel}`
+                                : m.mode === "LOCAL_LLM"
+                                  ? `Ollama · ${m.model ?? "local"}`
+                                  : "O+ Semantic Fallback Engine"}
+                            </span>
+                            {m.executionPlan && m.executionPlan.length > 0 && (
+                              <span className="text-slate-400">
+                                {m.executionPlan.length} semantic tool(s) queried
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <FormattedProse text={m.content} />
                       </div>
 
@@ -863,7 +959,13 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                             ) : (
                               <ChevronDown className="h-3 w-3" />
                             )}
-                            Analyzed {m.executionPlan.length} live sources ({m.mode === "LOCAL_LLM" ? `VYUH AI (${m.model})` : "VYUH Data-First Engine"})
+                            Analyzed {m.executionPlan.length} live sources (
+                            {m.mode === "GEMINI"
+                              ? `Google Gemini (${m.model ?? geminiModel})`
+                              : m.mode === "LOCAL_LLM"
+                                ? `VYUH AI (${m.model})`
+                                : "VYUH Data-First Engine"}
+                            )
                           </button>
                           {expandedTraceId === m.id && (
                             <div className="mt-1.5 rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-[11px]">

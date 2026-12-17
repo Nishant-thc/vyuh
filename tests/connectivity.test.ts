@@ -30,6 +30,7 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
     const fakeEncKey = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
     const fakeGoogleSecret = "SUPER_SECRET_GOOGLE_OAUTH_777";
     const fakeCruxKey = "SUPER_SECRET_CRUX_KEY_666";
+    const fakeGeminiKey = "AIzaSySUPER_SECRET_GEMINI_KEY_555";
 
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
@@ -43,6 +44,9 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
       }
       if (url.includes("accounts.google.com/.well-known/openid-configuration")) {
         return jsonResponse({ issuer: "https://accounts.google.com" });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return jsonResponse({ models: [{ name: "models/gemini-4-hydrogen" }] });
       }
       if (url.includes("chromeuxreport.googleapis.com")) {
         return jsonResponse({ record: { metrics: {} } });
@@ -69,6 +73,8 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
         FEATURE_GA4_BING_CRUX: "true",
         GOOGLE_CLIENT_ID: "google-client-id.apps.googleusercontent.com",
         GOOGLE_CLIENT_SECRET: fakeGoogleSecret,
+        GEMINI_API_KEY: fakeGeminiKey,
+        GEMINI_MODEL: "gemini-4-hydrogen",
         CRUX_API_KEY: fakeCruxKey,
         TOKEN_ENCRYPTION_KEY: fakeEncKey,
         NEXT_PUBLIC_APP_URL: "https://seo.opositive.io",
@@ -85,7 +91,7 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
     });
 
     expect(report.overallStatus).toBe("connected");
-    expect(report.counts.connected).toBe(6);
+    expect(report.counts.connected).toBe(7);
     expect(report.checks.every((c) => c.status === "connected")).toBe(true);
     expect(report.checks.every((c) => typeof c.latencyMs === "number" && c.latencyMs >= 0)).toBe(
       true
@@ -98,6 +104,7 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
     expect(serialized).not.toContain(fakeEncKey);
     expect(serialized).not.toContain(fakeGoogleSecret);
     expect(serialized).not.toContain(fakeCruxKey);
+    expect(serialized).not.toContain(fakeGeminiKey);
   });
 
   it("distinguishes demo mode (missing credentials + local SQLite + localhost MCP) cleanly", async () => {
@@ -128,6 +135,7 @@ describe("Bing & Cloud Connectivity Verification (Offline Mocked Probes)", () =>
     expect(report.checks.find((c) => c.id === "bing")?.status).toBe("demo_mode");
     expect(report.checks.find((c) => c.id === "database")?.status).toBe("demo_mode");
     expect(report.checks.find((c) => c.id === "google_oauth")?.status).toBe("demo_mode");
+    expect(report.checks.find((c) => c.id === "gemini")?.status).toBe("demo_mode");
     expect(report.checks.find((c) => c.id === "serp_provider")?.status).toBe("demo_mode");
     expect(report.checks.find((c) => c.id === "encryption_key")?.status).toBe("demo_mode");
     expect(report.checks.find((c) => c.id === "remote_mcp")?.status).toBe("demo_mode");
