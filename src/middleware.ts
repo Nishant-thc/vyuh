@@ -23,12 +23,16 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  const isStagingPreview =
+    process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.STAGING_OPEN_ACCESS === "true";
+
   const hasSession = Boolean(request.cookies.get("o_plus_session")?.value);
   const isPublic = PUBLIC_PATHS.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
 
-  if (!hasSession && !isPublic) {
+  if (!isStagingPreview && !hasSession && !isPublic) {
     const url = new URL("/signup", request.url);
     return NextResponse.redirect(url);
   }

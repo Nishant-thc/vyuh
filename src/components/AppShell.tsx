@@ -8,7 +8,10 @@ import { SidebarNav } from "@/components/v4/SidebarNav";
 
 export async function AppShell({ children }: { children: React.ReactNode }) {
   const realSessionUserId = await getSessionUserId();
-  const isRealAuth = Boolean(realSessionUserId);
+  const isStagingPreview =
+    process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.STAGING_OPEN_ACCESS === "true";
+  const isRealAuth = Boolean(realSessionUserId) || isStagingPreview;
 
   if (!isRealAuth) {
     return (
