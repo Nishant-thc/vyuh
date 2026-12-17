@@ -2,7 +2,6 @@ import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getConnectivityStatus } from "@/lib/semantic/connectivity";
-import { getOrCreateAgencyMcpConnector } from "@/lib/mcp/agency-connector";
 import { McpSimpleConnectCard } from "@/components/McpSimpleConnectCard";
 import { McpPlayground } from "@/components/McpPlayground";
 import { ConnectivityStatusPanel } from "@/components/ConnectivityStatusPanel";
@@ -16,32 +15,21 @@ export default async function McpHubPage() {
   const host = h.get("x-forwarded-host") ?? h.get("host");
   const proto = h.get("x-forwarded-proto") ?? (host?.includes("localhost") ? "http" : "https");
   const baseUrl = (
-    host
-      ? `${proto}://${host}`
-      : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh.vercel.app"
+    host ? `${proto}://${host}` : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh.vercel.app"
   ).replace(/\/+$/, "");
 
-  const [agencyConnector, agencySites, initialConnectivity] = await Promise.all([
-    user.status === "ACTIVE"
-      ? getOrCreateAgencyMcpConnector(user.orgId)
-      : Promise.resolve(null),
-    user.status === "ACTIVE"
+  const [authorizedSites, initialConnectivity] = await Promise.all([
+    user.status === "ACTIVE" && user.authorizedClientIds.length > 0
       ? prisma.site.findMany({
-          where: { client: { orgId: user.orgId } },
+          where: { clientId: { in: user.authorizedClientIds } },
           include: { client: true },
           orderBy: { hostname: "asc" },
         })
       : Promise.resolve([]),
     user.status === "ACTIVE"
-      ? getConnectivityStatus(user, { scope: "auto", probeNetwork: false }).catch(
-          () => null
-        )
+      ? getConnectivityStatus(user, { scope: "auto", probeNetwork: false }).catch(() => null)
       : Promise.resolve(null),
   ]);
-
-  const agencyMcpUrl = agencyConnector
-    ? `${baseUrl}/api/mcp/${agencyConnector.connectorKey}`
-    : `${baseUrl}/api/mcp`;
 
   return (
     <div className="space-y-6">
@@ -53,20 +41,18 @@ export default async function McpHubPage() {
               Access Revoked ({user.name} · {user.email})
             </div>
             <p className="mt-0.5 text-rose-800">
-              This user&apos;s workspace access has been revoked.
+              This account has been revoked. All MCP calls are rejected.
             </p>
           </div>
         </div>
       )}
 
       <McpSimpleConnectCard
-        mcpUrl={agencyMcpUrl}
-        agencyName={agencyConnector?.orgName ?? "Your Agency"}
-        connectedClientsCount={agencyConnector?.clientCount ?? agencySites.length}
-        canRotate={user.status === "ACTIVE" && user.permissions.has("manage_sources")}
+        mcpUrl={`${baseUrl}/mcp`}
+        userEmail={user.email}
+        authorizedClientsCount={user.authorizedClientIds.length}
       />
 
-      {/* Bing & Cloud Connectivity Health Section */}
       <ConnectivityStatusPanel
         userEmail={user.email}
         userRole={user.role}
@@ -80,15 +66,14 @@ export default async function McpHubPage() {
             Interactive Remote MCP &amp; AI Reasoning Playground
           </h2>
           <p className="text-xs text-slate-500">
-            Test live JSON-RPC tool calls against your agency&apos;s unique MCP connector
-            including <code className="font-mono">explain_metric_change</code> and{" "}
-            <code className="font-mono">check_connectivity_status</code>.
+            Test live JSON-RPC tool calls against <code className="font-mono">/mcp</code> using a
+            personal access token.
           </p>
         </div>
         <McpPlayground
-          defaultDemoToken={agencyConnector?.connectorKey ?? ""}
+          defaultDemoToken=""
           canIssueToken={user.status === "ACTIVE" && user.permissions.has("use_ai_mcp")}
-          authorizedSites={agencySites.map((s) => ({
+          authorizedSites={authorizedSites.map((s) => ({
             siteId: s.id,
             clientId: s.clientId,
             label: `${s.client.name} (${s.hostname})`,

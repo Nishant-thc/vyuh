@@ -5,9 +5,11 @@ import { LogIn } from "lucide-react";
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
   const sp = await searchParams;
+  const safeNext =
+    sp.next && sp.next.startsWith("/") && !sp.next.startsWith("//") ? sp.next : "";
 
   return (
     <div className="max-w-md mx-auto mt-10 bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5">
@@ -43,6 +45,7 @@ export default async function LoginPage({
       </div>
 
       <form action={signInAction} className="space-y-3.5 text-xs">
+        {safeNext && <input type="hidden" name="next" value={safeNext} />}
         <div>
           <label className="block font-medium text-slate-700 mb-1">Email</label>
           <input

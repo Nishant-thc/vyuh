@@ -95,12 +95,15 @@ export async function signUpAction(formData: FormData) {
 export async function signInAction(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
+  const nextRaw = String(formData.get("next") ?? "").trim();
+  const safeNext =
+    nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : "/";
 
   const user = await prisma.user.findUnique({ where: { email } });
   if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-    redirect(
-      `/login?error=${encodeURIComponent("Invalid email or password.")}`
-    );
+    const qs = new URLSearchParams({ error: "Invalid email or password." });
+    if (safeNext !== "/") qs.set("next", safeNext);
+    redirect(`/login?${qs.toString()}`);
   }
   if (user.status !== "ACTIVE") {
     redirect(
@@ -109,7 +112,7 @@ export async function signInAction(formData: FormData) {
   }
 
   await createUserSession(user.id);
-  redirect("/");
+  redirect(safeNext);
 }
 
 export async function signOutAction() {

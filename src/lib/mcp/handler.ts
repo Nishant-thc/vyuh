@@ -15,24 +15,34 @@ export interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const CORS_HEADERS: Record<string, string> = {
+export const MCP_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id",
 };
 
 export function mcpCorsPreflight() {
-  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+  return new NextResponse(null, { status: 204, headers: MCP_CORS_HEADERS });
 }
 
-export function rpcSuccess(id: string | number | null | undefined, result: unknown) {
+export function rpcSuccess(
+  id: string | number | null | undefined,
+  result: unknown,
+  sessionId?: string
+) {
   return NextResponse.json(
     {
       jsonrpc: "2.0",
       id: id ?? null,
       result,
     },
-    { headers: CORS_HEADERS }
+    {
+      headers: {
+        ...MCP_CORS_HEADERS,
+        ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      },
+    }
   );
 }
 
@@ -48,74 +58,105 @@ export function rpcError(
       id: id ?? null,
       error: { code, message },
     },
-    { status: httpStatus, headers: CORS_HEADERS }
+    { status: httpStatus, headers: MCP_CORS_HEADERS }
   );
 }
 
 export async function handleMcpJsonRpc(
   body: JsonRpcRequest,
-  authCtx: AuthenticatedMcpContext & { orgName?: string }
+  authCtx: AuthenticatedMcpContext,
+  sessionIdHeader?: string | null
 ) {
+  const activeSessionId = sessionIdHeader || authCtx.sessionId;
   try {
     switch (body.method) {
       case "initialize":
-        return rpcSuccess(body.id, {
-          protocolVersion: "2025-03-26",
-          capabilities: {
-            tools: { listChanged: false },
-            prompts: { listChanged: false },
+        return rpcSuccess(
+          body.id,
+          {
+            protocolVersion: "2025-03-26",
+            capabilities: {
+              tools: { listChanged: false },
+              prompts: { listChanged: false },
+            },
+            serverInfo: {
+              name: "vyuh-seo-intelligence",
+              version: "2.0.0",
+            },
+            authenticatedMember: {
+              email: authCtx.user.email,
+              role: authCtx.user.role,
+              authorizedClientCount: authCtx.user.authorizedClientIds.length,
+            },
           },
-          serverInfo: {
-            name: "vyuh-seo-intelligence",
-            version: "2.0.0",
-          },
-          workspace: {
-            orgName: authCtx.orgName ?? authCtx.user.name,
-            clientCount: authCtx.user.authorizedClientIds.length,
-          },
-        });
+          activeSessionId
+        );
 
       case "notifications/initialized":
-        return new NextResponse(null, { status: 202, headers: CORS_HEADERS });
+        return new NextResponse(null, {
+          status: 202,
+          headers: { ...MCP_CORS_HEADERS, "Mcp-Session-Id": activeSessionId },
+        });
 
       case "ping":
-        return rpcSuccess(body.id, {});
+        return rpcSuccess(body.id, {}, activeSessionId);
 
       case "tools/list":
-        return rpcSuccess(body.id, {
-          tools: MCP_TOOLS.map((t) => ({
-            name: t.name,
-            description: `[${t.group} · ${t.accessMode}] ${t.description}`,
-            inputSchema: t.inputSchema,
-          })),
-        });
+        return rpcSuccess(
+          body.id,
+          {
+            tools: MCP_TOOLS.map((t) => {
+              const isReadOnly = t.accessMode === "READ_ONLY";
+              return {
+                name: t.name,
+                description: `[${t.group} · ${t.accessMode}] ${t.description}`,
+                inputSchema: t.inputSchema,
+                annotations: {
+                  readOnlyHint: isReadOnly,
+                  destructiveHint: !isReadOnly,
+                  idempotentHint: isReadOnly,
+                  openWorldHint: true,
+                },
+              };
+            }),
+          },
+          activeSessionId
+        );
 
       case "tools/call": {
         const params = body.params ?? {};
         const name = String(params.name ?? "");
         const args = (params.arguments as Record<string, unknown>) ?? {};
         const data = await executeMcpTool(authCtx.user, name, args, authCtx.clientApp);
-        return rpcSuccess(body.id, {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(data, null, 2),
-            },
-          ],
-          isError: false,
-        });
+        return rpcSuccess(
+          body.id,
+          {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(data, null, 2),
+              },
+            ],
+            isError: false,
+          },
+          activeSessionId
+        );
       }
 
       case "prompts/list":
-        return rpcSuccess(body.id, {
-          prompts: MCP_PROMPTS,
-        });
+        return rpcSuccess(
+          body.id,
+          {
+            prompts: MCP_PROMPTS,
+          },
+          activeSessionId
+        );
 
       case "prompts/get": {
         const params = body.params ?? {};
         const name = String(params.name ?? "");
         const args = (params.arguments as Record<string, string>) ?? {};
-        return rpcSuccess(body.id, renderMcpPrompt(name, args));
+        return rpcSuccess(body.id, renderMcpPrompt(name, args), activeSessionId);
       }
 
       default:
@@ -124,11 +165,38 @@ export async function handleMcpJsonRpc(
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal MCP tool error";
     const isAuthErr = err instanceof AuthorizationError;
+    const errorCode = isAuthErr
+      ? err.statusCode === 401
+        ? "UNAUTHORIZED"
+        : "FORBIDDEN"
+      : "TOOL_EXECUTION_ERROR";
     if (body.method === "tools/call") {
-      return rpcSuccess(body.id, {
-        content: [{ type: "text", text: JSON.stringify({ error: message }) }],
-        isError: true,
-      });
+      return rpcSuccess(
+        body.id,
+        {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  error: {
+                    code: errorCode,
+                    message,
+                    retryable: !isAuthErr,
+                    nextAction: isAuthErr
+                      ? "Verify workspace permissions or re-authorize your Vyuh session."
+                      : "Check parameters, date range, or source connectivity via check_connectivity_status.",
+                  },
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          isError: true,
+        },
+        activeSessionId
+      );
     }
     return rpcError(body.id, isAuthErr ? -32003 : -32603, message, isAuthErr ? 403 : 500);
   }

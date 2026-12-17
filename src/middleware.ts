@@ -7,6 +7,7 @@ const PUBLIC_PATHS = [
   "/share",
   "/client-connect",
   "/.well-known",
+  "/mcp",
 ];
 
 export function middleware(request: NextRequest) {
@@ -33,7 +34,12 @@ export function middleware(request: NextRequest) {
   }
 
   if (hasSession && (pathname === "/signup" || pathname === "/login")) {
-    const url = new URL("/", request.url);
+    const nextParam = request.nextUrl.searchParams.get("next");
+    const target =
+      nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
+        ? nextParam
+        : "/";
+    const url = new URL(target, request.url);
     return NextResponse.redirect(url);
   }
 

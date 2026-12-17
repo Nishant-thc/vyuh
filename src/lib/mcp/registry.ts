@@ -33,6 +33,15 @@ import {
 import { explainMetricChange } from "@/lib/semantic/metric-reasoning";
 import { getConnectivityStatus } from "@/lib/semantic/connectivity";
 import {
+  executeBingSubmitUrl,
+  executeCloudflareZoneAnalytics,
+  executeGa4LiveReport,
+  executeGscInspectUrl,
+  executeGscLiveQuery,
+  executeGscSitemaps,
+  executeManageAnnotations,
+} from "@/lib/mcp/live-tools";
+import {
   ALL_TOOL_SOURCES,
   getFourToolPortfolioOverview,
   getFourToolSiteOverview,
@@ -471,6 +480,129 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         title: { type: "string" },
         summary: { type: "string" },
         payload: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "gsc_live_query",
+    group: "Google Search Console (Live API Parity)",
+    accessMode: "READ_ONLY",
+    description:
+      "Execute any official Google Search Console Search Analytics query live through Vyuh with multi-account failover: any combination of dimensions (date, query, page, country, device, searchAppearance), dimensionFilterGroups (equals, contains, includingRegex, excludingRegex), searchType (web, image, video, news, discover, googleNews), dataState (final or all), rowLimit up to 25,000, and optional comparison dates.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "startDate", "endDate"],
+      properties: {
+        siteId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD" },
+        endDate: { type: "string", description: "YYYY-MM-DD" },
+        compareStartDate: { type: "string", description: "Optional prior YYYY-MM-DD" },
+        compareEndDate: { type: "string", description: "Optional prior YYYY-MM-DD" },
+        dimensions: { type: "array", items: { type: "string" } },
+        searchType: { type: "string" },
+        dataState: { type: "string", enum: ["final", "all"] },
+        aggregationType: { type: "string", enum: ["auto", "byPage", "byProperty"] },
+        dimensionFilterGroups: { type: "array", items: { type: "object" } },
+        rowLimit: { type: "number", description: "1 to 25000 (default 1000)" },
+      },
+    },
+  },
+  {
+    name: "gsc_inspect_url",
+    group: "Google Search Console (Live API Parity)",
+    accessMode: "READ_ONLY",
+    description:
+      "Inspect a specific URL on an authorized site using the live Google Search Console URL Inspection API (coverage state, Google-selected canonical, last crawl time, mobile/rich results).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "inspectionUrl"],
+      properties: {
+        siteId: { type: "string" },
+        inspectionUrl: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "gsc_sitemaps",
+    group: "Google Search Console (Live API Parity)",
+    accessMode: "APPROVAL_GATED",
+    description:
+      "List submitted sitemaps for an authorized site or submit a sitemap URL (action='submit', requires manage_sources permission).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        action: { type: "string", enum: ["list", "submit"] },
+        feedpath: { type: "string", description: "Sitemap URL when action='submit'" },
+      },
+    },
+  },
+  {
+    name: "ga4_live_report",
+    group: "Google Analytics 4 (Live API Parity)",
+    accessMode: "READ_ONLY",
+    description:
+      "Run a live Google Analytics 4 Data API runReport query with any compatible dimensions and metrics (e.g. sessionDefaultChannelGroup, landingPagePlusQueryString, sessions, activeUsers, keyEvents, totalRevenue) plus sampling/thresholding metadata and quota.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "startDate", "endDate", "dimensions", "metrics"],
+      properties: {
+        siteId: { type: "string" },
+        startDate: { type: "string", description: "YYYY-MM-DD or NdaysAgo" },
+        endDate: { type: "string", description: "YYYY-MM-DD or today/yesterday" },
+        dimensions: { type: "array", items: { type: "string" } },
+        metrics: { type: "array", items: { type: "string" } },
+        limit: { type: "number", description: "Default 200 (max 10000)" },
+      },
+    },
+  },
+  {
+    name: "cloudflare_zone_analytics",
+    group: "Cloudflare (Live API Parity)",
+    accessMode: "READ_ONLY",
+    description:
+      "Fetch live daily Cloudflare GraphQL HTTP traffic analytics (requests, cachedRequests, bandwidth, threats) for an authorized site.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        days: { type: "number", description: "1 to 30 days (default 14)" },
+      },
+    },
+  },
+  {
+    name: "bing_submit_url",
+    group: "Bing Webmaster (Live API Parity)",
+    accessMode: "APPROVAL_GATED",
+    description:
+      "Submit an updated URL from an authorized site directly to Bing Webmaster for indexing (audit-logged, SSRF-checked).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "url"],
+      properties: {
+        siteId: { type: "string" },
+        url: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "manage_annotations",
+    group: "Annotations & Seasonality",
+    accessMode: "APPROVAL_GATED",
+    description:
+      "List or create site annotations (launches, deployments, campaigns, algorithm updates) used by metric change explanations and alerts.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        action: { type: "string", enum: ["list", "create"] },
+        date: { type: "string", description: "YYYY-MM-DD (required for create)" },
+        category: { type: "string" },
+        title: { type: "string" },
+        notes: { type: "string" },
       },
     },
   },
@@ -1076,6 +1208,107 @@ export async function executeMcpTool(
           "Action queued for explicit human approval in O+ MCP Hub. No live data or external state has been modified.",
         reviewUrl: `/mcp-hub`,
       };
+      break;
+    }
+
+    case "gsc_live_query": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      dateRange = `${String(args.startDate)} to ${String(args.endDate)}`;
+      result = await executeGscLiveQuery(
+        user,
+        args as Parameters<typeof executeGscLiveQuery>[1]
+      );
+      break;
+    }
+
+    case "gsc_inspect_url": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      result = await executeGscInspectUrl(user, {
+        siteId,
+        inspectionUrl: String(args.inspectionUrl),
+      });
+      break;
+    }
+
+    case "gsc_sitemaps": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      result = await executeGscSitemaps(user, {
+        siteId,
+        action: args.action === "submit" ? "submit" : "list",
+        feedpath: args.feedpath ? String(args.feedpath) : undefined,
+      });
+      break;
+    }
+
+    case "ga4_live_report": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      dateRange = `${String(args.startDate)} to ${String(args.endDate)}`;
+      result = await executeGa4LiveReport(
+        user,
+        args as Parameters<typeof executeGa4LiveReport>[1]
+      );
+      break;
+    }
+
+    case "cloudflare_zone_analytics": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      result = await executeCloudflareZoneAnalytics(user, {
+        siteId,
+        days: args.days ? Number(args.days) : undefined,
+      });
+      break;
+    }
+
+    case "bing_submit_url": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      result = await executeBingSubmitUrl(user, {
+        siteId,
+        url: String(args.url),
+      });
+      break;
+    }
+
+    case "manage_annotations": {
+      if (!siteId) throw new Error("siteId is required");
+      const site = await prisma.site.findUnique({
+        where: { id: siteId },
+        select: { clientId: true },
+      });
+      clientId = site?.clientId;
+      result = await executeManageAnnotations(
+        user,
+        args as Parameters<typeof executeManageAnnotations>[1]
+      );
       break;
     }
 
