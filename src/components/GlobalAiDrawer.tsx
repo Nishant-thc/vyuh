@@ -495,11 +495,11 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          title="Ask O+ AI (SERP Anomaly RCA + Ollama + Templates) [Ctrl+K]"
-          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xl hover:bg-teal-700 transition-all cursor-pointer border border-slate-700"
+          title="Ask Vyuh [Ctrl+K]"
+          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#141413] text-white text-xs font-semibold shadow-xl hover:bg-[#2C2B28] transition-all cursor-pointer border border-[#3D3C38]"
         >
           <Sparkles className="h-4 w-4 text-teal-400" />
-          <span>Ask O+ AI</span>
+          <span>Ask Vyuh</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-teal-300 font-mono">
             Ctrl+K
           </span>
@@ -741,7 +741,7 @@ export function GlobalAiDrawer({ sites }: { sites: SiteOption[] }) {
                         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-start gap-2">
                           <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
                           <span>
-                            <strong>Gemini fallback ({m.geminiStatus.model}):</strong>{" "}
+                            <strong>Data view:</strong>{" "}
                             {m.geminiStatus.message}
                           </span>
                         </div>

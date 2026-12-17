@@ -59,16 +59,25 @@ export default async function ClientCrawlersPage({
   const errorRatePct =
     totalBotSample > 0 ? ((errorHits / totalBotSample) * 100).toFixed(1) : "0.0";
 
-  const googlebotUrls = new Set(
+  const normalizePath = (rawUrl: string) => {
+    try {
+      const p = new URL(rawUrl, "https://example.com").pathname.replace(/\/+$/, "");
+      return p || "/";
+    } catch {
+      const p = rawUrl.replace(/^https?:\/\/[^/]+/, "").split("?")[0].replace(/\/+$/, "");
+      return p || "/";
+    }
+  };
+  const googlebotPaths = new Set(
     cfUrlStats
       .filter((u) => {
         const bMap = parseBotBreakdown(u.botBreakdownJson);
         return Object.keys(bMap).some((k) => k.toLowerCase().includes("google"));
       })
-      .map((u) => u.url)
+      .map((u) => normalizePath(u.url))
   );
   const importantNotVisited = pages.topPages
-    .filter((p) => p.clicks > 0 && !googlebotUrls.has(p.pageUrl))
+    .filter((p) => p.clicks > 0 && !googlebotPaths.has(normalizePath(p.pageUrl)))
     .slice(0, 5);
 
   return (

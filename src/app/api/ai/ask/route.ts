@@ -121,14 +121,13 @@ export async function POST(request: Request) {
       geminiNotice = {
         status: mapGeminiStatusCode(geminiRes.errorCode),
         model: geminiRes.model,
-        message: geminiRes.message,
+        message: "AI is offline — showing the verified data view.",
       };
     } else if (!geminiConfig.configured && provider !== "ollama") {
       geminiNotice = {
         status: "missing_key",
         model: geminiConfig.model,
-        message:
-          "GEMINI_API_KEY is not configured on the server — using deterministic O+ semantic reasoning fallback.",
+        message: "AI is offline — showing the verified data view.",
       };
     }
 

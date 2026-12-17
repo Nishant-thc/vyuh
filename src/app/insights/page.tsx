@@ -15,17 +15,25 @@ export default async function AgencyInsightsPage() {
     getAlertsAndChanges(user, { limit: 20 }),
   ]);
 
+  const growingClientsCount = agency.accountHealthSummary.filter(
+    (a) => a.clicksDeltaPct >= 1
+  ).length;
+  const decliningClientsCount = agency.accountHealthSummary.filter(
+    (a) => a.clicksDeltaPct <= -1
+  ).length;
+  const openAlertsCount = alertsData.alerts.filter((a) => a.status === "OPEN").length;
+
   const takeaways: Array<{ type: "good" | "problem" | "decline"; text: string }> = [];
-  if (agency.growingAccounts.length > 0) {
+  if (growingClientsCount > 0) {
     takeaways.push({
       type: "good",
-      text: `${agency.growingAccounts.length} client site(s) grew clicks this period.`,
+      text: `${growingClientsCount} client site(s) grew clicks this period.`,
     });
   }
-  if (agency.decliningAccounts.length > 0) {
+  if (decliningClientsCount > 0) {
     takeaways.push({
       type: "decline",
-      text: `${agency.decliningAccounts.length} client site(s) declined and need review.`,
+      text: `${decliningClientsCount} client site(s) declined and need review.`,
     });
   }
   if (agency.totalActiveOpportunities > 0) {
@@ -58,8 +66,8 @@ export default async function AgencyInsightsPage() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
         <V4KpiTile label="Authorized sites" value={String(agency.authorizedSiteCount)} source="combined" />
         <V4KpiTile label="Active opportunities" value={String(agency.totalActiveOpportunities)} source="gsc" />
-        <V4KpiTile label="Growing clients" value={String(agency.growingAccounts.length)} source="gsc" />
-        <V4KpiTile label="Declining clients" value={String(agency.decliningAccounts.length)} source="cloudflare" />
+        <V4KpiTile label="Growing clients" value={String(growingClientsCount)} source="gsc" />
+        <V4KpiTile label="Declining clients" value={String(decliningClientsCount)} source="cloudflare" />
       </div>
 
       <div className="grid grid-cols-12 gap-3.5">
@@ -143,7 +151,7 @@ export default async function AgencyInsightsPage() {
             Client movement &amp; crawler health
           </h2>
           <span className="font-mono-label text-[11px] text-[#6B6A64]">
-            {alertsData.alerts.filter((a) => a.status === "OPEN").length} open alerts
+            {openAlertsCount} open {openAlertsCount === 1 ? "alert" : "alerts"}
           </span>
         </div>
         <div className="overflow-x-auto">

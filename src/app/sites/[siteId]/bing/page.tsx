@@ -182,12 +182,23 @@ export default async function ClientBingPage({
             {bing.issues.length > 0 ? (
               <V4RankedBars
                 barColor="#D9442B"
-                rows={bing.issues.slice(0, 5).map((i) => ({
-                  label: i.url.replace(/^https?:\/\/[^/]+/, "") || "/",
-                  value: i.statusCode || 400,
-                  displayValue: `${i.issueType} (${i.statusCode})`,
-                  highlight: true,
-                }))}
+                rows={bing.issues.slice(0, 5).map((i) => {
+                  const cleanType = i.issueType
+                    .replace(/\s*\(\d{3}\)/g, "")
+                    .trim();
+                  const label =
+                    /robots\.txt/i.test(cleanType)
+                      ? cleanType
+                      : i.statusCode
+                        ? `${cleanType} (${i.statusCode})`
+                        : cleanType;
+                  return {
+                    label: i.url.replace(/^https?:\/\/[^/]+/, "") || "/",
+                    value: i.statusCode || 400,
+                    displayValue: label,
+                    highlight: true,
+                  };
+                })}
               />
             ) : (
               <div className="text-[12px] text-[#17683F] py-4">

@@ -51,11 +51,20 @@ export function V4ComboChart({
   const toClickY = (v: number) => padT + plotH - (v / maxClicks) * plotH;
   const toSessY = (v: number) => padT + plotH - (v / maxSessions) * plotH;
 
-  const sessLinePts = hasSessions
-    ? series
-        .map((d, i) => `${toX(i).toFixed(1)},${toSessY(d.sessions ?? 0).toFixed(1)}`)
-        .join(" ")
-    : null;
+  // Only plot continuous segments where GA4 sessions exist (never drop missing/not-final trailing days to 0)
+  const sessSegments: string[] = [];
+  if (hasSessions) {
+    let curSeg: string[] = [];
+    series.forEach((d, i) => {
+      if (typeof d.sessions === "number") {
+        curSeg.push(`${toX(i).toFixed(1)},${toSessY(d.sessions).toFixed(1)}`);
+      } else if (curSeg.length > 0) {
+        sessSegments.push(curSeg.join(" "));
+        curSeg = [];
+      }
+    });
+    if (curSeg.length > 0) sessSegments.push(curSeg.join(" "));
+  }
 
   const active = hoverIdx !== null ? series[hoverIdx] : null;
   const midIdx = Math.floor((series.length - 1) / 2);
@@ -71,7 +80,14 @@ export function V4ComboChart({
         >
           <div className="text-[#A8A69E]">{active.date}</div>
           <div>Google clicks: {active.clicks.toLocaleString("en-US")}</div>
-          {hasSessions && <div>Org. sessions: {(active.sessions ?? 0).toLocaleString("en-US")}</div>}
+          {hasSessions && (
+            <div>
+              Org. sessions:{" "}
+              {typeof active.sessions === "number"
+                ? active.sessions.toLocaleString("en-US")
+                : "Not final yet"}
+            </div>
+          )}
           {active.eventLabel && <div className="text-[#E8A33A]">◆ {active.eventLabel}</div>}
         </div>
       )}
@@ -156,17 +172,18 @@ export function V4ComboChart({
           );
         })}
 
-        {/* Organic Sessions Orange Line */}
-        {sessLinePts && (
+        {/* Organic Sessions Orange Line (gaps on missing/not-final days) */}
+        {sessSegments.map((pts, idx) => (
           <polyline
+            key={`sess-seg-${idx}`}
             fill="none"
             stroke="#E07B2C"
             strokeWidth="2.2"
             strokeLinecap="round"
             strokeLinejoin="round"
-            points={sessLinePts}
+            points={pts}
           />
-        )}
+        ))}
 
         {/* X-Axis ticks */}
         {[0, midIdx, series.length - 1]

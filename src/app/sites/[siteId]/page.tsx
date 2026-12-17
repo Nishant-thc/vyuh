@@ -48,8 +48,19 @@ export default async function ClientOverviewPage({
   const comparisonHidden = verifications.gsc.baselineCoveragePct < 60;
   const baselinePct = verifications.gsc.baselineCoveragePct;
 
-  const aiBotReads = cfUrlStats.reduce((s, u) => s + u.requests, 0);
+  const aiBotReads = fourTool.cloudflare.metrics.aiBotRequests;
   const botErrors = cfUrlStats.filter((u) => u.statusCode >= 500).length;
+  const isIndianClient =
+    /\.in\b|nayara|mgmotor|tata|flipkart|zomato|swiggy|paytm/i.test(
+      `${data.site.hostname} ${data.site.client.name}`
+    );
+  const currencySymbol = isIndianClient ? "₹" : "$";
+  const isSyncStale =
+    !data.site.lastSyncAt ||
+    Date.now() - new Date(data.site.lastSyncAt).getTime() > 48 * 3600_000;
+  const lastSyncLabel = data.site.lastSyncAt
+    ? new Date(data.site.lastSyncAt).toISOString().slice(0, 10)
+    : "Never";
   const healthScore = Math.max(
     10,
     Math.min(
@@ -110,7 +121,7 @@ export default async function ClientOverviewPage({
       connected: connections.ga4Connected,
       value:
         fourTool.ga4.metrics.revenue > 0
-          ? `$${formatCompact(fourTool.ga4.metrics.revenue)}`
+          ? `${currencySymbol}${formatCompact(fourTool.ga4.metrics.revenue)}`
           : "—",
       deltaPct: fourTool.ga4.deltas.revenuePct,
       href: `/sites/${siteId}/ga4`,
@@ -126,7 +137,7 @@ export default async function ClientOverviewPage({
       label: "AI bot fetches",
       source: "cloudflare",
       connected: connections.cfConnected,
-      value: formatCompact(fourTool.cloudflare.metrics.aiBotRequests || aiBotReads),
+      value: formatCompact(aiBotReads),
       deltaPct: fourTool.cloudflare.deltas.requestsPct,
       href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
     },
@@ -155,7 +166,6 @@ export default async function ClientOverviewPage({
     { label: "Search demand", value: demandComponent },
     { label: "CTR (SERP)", value: ctrComponent },
     { label: "Ranking shift", value: posDelta },
-    { label: "Bing", value: connections.bingConnected ? fourTool.bing.metrics.clicks : null },
   ];
   const maxDriver = Math.max(...drivers.map((d) => Math.abs(d.value ?? 0)), 1);
 
@@ -164,16 +174,32 @@ export default async function ClientOverviewPage({
   const topProtect = ruleFindings.find((f) => f.lane === "Protect");
   const topAi = ruleFindings.find((f) => f.lane === "AI-first");
 
-  const engagedSessions = Math.round(
-    fourTool.ga4.metrics.totalSessions * fourTool.ga4.metrics.engagementRate
-  );
   const orgSessions = fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions;
+  const engagedSessions = Math.min(
+    orgSessions,
+    Math.round(orgSessions * fourTool.ga4.metrics.engagementRate)
+  );
   const trackingRatio =
     overview.current.clicks > 0 ? (orgSessions / overview.current.clicks).toFixed(2) : "—";
 
   return (
     <div className="space-y-4">
       <ClientTopBar {...topBar} />
+
+      {/* Data-freshness banner when sync is late */}
+      {isSyncStale && (
+        <div className="bg-[#FEF6E6] border border-[#E7D4A8] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#5C4818]">
+          <span>
+            <strong>Data sync is behind.</strong> Last successful update was {lastSyncLabel}. Numbers below reflect the latest synced window ({data.win.currentStart} to {data.win.currentEnd}).
+          </span>
+          <Link
+            href="/connect"
+            className="px-3.5 py-1.5 rounded-full bg-[#141413] text-white text-[12px] font-medium hover:bg-[#2C2B28]"
+          >
+            Sync sources
+          </Link>
+        </div>
+      )}
 
       {/* Baseline incomplete banner (Page 2) */}
       {comparisonHidden && (
@@ -307,12 +333,20 @@ export default async function ClientOverviewPage({
                       )}
                     </div>
                     <span className="col-span-2 text-right font-mono-label tabular-nums text-[#141413]">
-                      {v === null ? "n/a" : v >= 0 ? `+${v}` : v}
+                      {v === null ? "n/a" : `${v >= 0 ? "+" : "-"}${formatCompact(Math.abs(v))}`}
                     </span>
                   </div>
                 );
               })}
             </div>
+            {connections.bingConnected && (
+              <div className="mt-3 pt-2.5 border-t border-[#F1EDE4] flex items-center justify-between text-[12px] text-[#5C5B55]">
+                <span>Bing (separate engine)</span>
+                <span className="font-mono-label tabular-nums text-[#141413]">
+                  {formatCompact(fourTool.bing.metrics.clicks)} clicks
+                </span>
+              </div>
+            )}
           </div>
           <div className="mt-4 pt-2.5 border-t border-[#F1EDE4]">
             <Link

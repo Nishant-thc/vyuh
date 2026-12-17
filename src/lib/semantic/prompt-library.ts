@@ -43,7 +43,11 @@ export function transformQueryToCustomerPrompt(
     return `What are the latest ${clean.toLowerCase()} and key benchmarks?`;
   }
   if (archetypes.includes("Location")) {
-    return `Which providers offer the best ${clean.toLowerCase()}?`;
+    if (/\bnear me\b/i.test(clean)) {
+      const subject = clean.replace(/\bnear me\b/gi, "").trim();
+      return `How do I find the closest ${subject.toLowerCase()} and check availability?`;
+    }
+    return `Where can customers find ${clean.toLowerCase()} and what details matter most?`;
   }
   if (primaryIntent === "Transactional") {
     return `Which company or solution should I choose for ${clean.toLowerCase()}?`;

@@ -103,7 +103,7 @@ export function reverseEngineerQuestion(question: string, defaultDays = 28) {
   const wantsBing =
     /bing|webmaster|crawl|backlink|inbound|index|all|overview|summary|template|report/.test(q);
   const wantsAiCrawlers =
-    /ai|llm|chatgpt|gptbot|claude|perplexity|gemini|copilot|bot|crawler|citation|cloudflare/.test(
+    /\b(ai|llm|chatgpt|gptbot|claude|perplexity|gemini|copilot|bot|bots|crawler|crawlers|citation|citations|cloudflare)\b/.test(
       q
     );
   const wantsQueriesPages =
@@ -1036,7 +1036,7 @@ function buildDeterministicFallbackAnswer(
   }
 
   // 10. AI crawlers & LLM visibility
-  if (/ai|llm|chatgpt|claude|perplexity|gemini|crawler|bot/.test(q) && aiVis) {
+  if (/\b(ai|llm|chatgpt|claude|perplexity|gemini|crawler|crawlers|bot|bots)\b/.test(q) && aiVis) {
     return [
       `Here is what I see on **AI Crawler & LLM Visibility** for **${siteName}** (${aiVis.dateRange}):`,
       `- **AI Crawler Requests:** ${formatNumber(aiVis.funnel.aiCrawlerHits)} (${formatDeltaPercent(aiVis.funnel.aiCrawlerDeltaPct)})`,

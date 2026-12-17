@@ -280,8 +280,14 @@ export async function getV4ClientBundle(
   const botMatrixCells = botRows.flatMap((bot) =>
     sectionCols.map((col) => {
       const matching = cfUrlStats.filter((u) => {
-        const colMatch = u.url.toLowerCase().includes(col.toLowerCase());
-        return col === "Root" || colMatch;
+        let path = u.url;
+        try {
+          path = new URL(u.url, "https://example.com").pathname;
+        } catch {
+          path = u.url.replace(/^https?:\/\/[^/]+/, "");
+        }
+        if (col === "Root") return path === "/" || path === "";
+        return path.toLowerCase().includes(col.toLowerCase());
       });
       let hits = 0;
       let errHits = 0;

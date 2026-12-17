@@ -40,6 +40,13 @@ export default async function ClientAnalyticsPage({
   }
 
   const ga4 = fourTool.ga4;
+  const keyEventLabel = /nayara/i.test(data.site.client.name)
+    ? "Dealer enquiries"
+    : "Conversions";
+  const isIndianClient = /\.in\b|nayara|mgmotor/i.test(
+    `${data.site.hostname} ${data.site.client.name}`
+  );
+  void isIndianClient;
   const engagedRate = (ga4.metrics.engagementRate * 100).toFixed(1);
   const signupRate =
     ga4.metrics.totalSessions > 0
@@ -56,7 +63,7 @@ export default async function ClientAnalyticsPage({
   };
 
   const convertsWell = [...ga4.topLandingPages]
-    .filter((p) => p.sessions >= 10 && p.keyEvents > 0)
+    .filter((p) => p.sessions >= 10 && p.sessions < 1000 && p.pagePath !== "/" && p.keyEvents > 0)
     .sort((a, b) => b.keyEvents / b.sessions - a.keyEvents / a.sessions)
     .slice(0, 5);
 
@@ -92,14 +99,14 @@ export default async function ClientAnalyticsPage({
           href={`/sites/${siteId}/detail/where-visitors-come-from?days=${days}`}
         />
         <V4KpiTile
-          label="Sign-ups"
+          label={keyEventLabel}
           value={formatCompact(ga4.metrics.keyEvents)}
           deltaPct={ga4.deltas.keyEventsPct}
           source="ga4"
           href={`/sites/${siteId}/detail/where-visitors-come-from?days=${days}`}
         />
         <V4KpiTile
-          label="Sign-up rate"
+          label="Conversion rate"
           value={`${signupRate}%`}
           source="ga4"
           href={`/sites/${siteId}/detail/where-visitors-come-from?days=${days}`}

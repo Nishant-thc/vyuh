@@ -60,17 +60,23 @@ export default async function ClientAiPage({
   }> = [];
   const gscPageClicks = new Map(pages.topPages.map((p) => [p.pageUrl, p.clicks]));
 
-  let aiBotReads = 0;
+  const aiBotReads = fourTool.cloudflare.metrics.aiBotRequests;
   let blockedAiPages = 0;
   const aiReadSet = new Set<string>();
+  const isNonHtmlAsset = (url: string) =>
+    /\/(robots\.txt|sitemap[^/]*\.xml|ads\.txt|security\.txt)$|\.(xml|json|css|js|png|jpg|jpeg|svg|webp|ico|woff2?)$/i.test(
+      url.split("?")[0] ?? ""
+    );
 
   for (const u of cfUrlStats) {
+    if (isNonHtmlAsset(u.url)) continue;
     const bMap = parseBotBreakdown(u.botBreakdownJson);
     let urlAiHits = 0;
     const urlBots: string[] = [];
 
     for (const [bot, count] of Object.entries(bMap)) {
-      if (!/gpt|openai|claude|anthropic|perplexity|oai|bing|google|apple/i.test(bot)) {
+      // Separate search crawlers (Googlebot, Bingbot) from AI bots
+      if (!/gpt|openai|claude|anthropic|perplexity|oai|google-extended/i.test(bot)) {
         continue;
       }
       const company = /gpt|oai|openai/i.test(bot)
@@ -79,11 +85,9 @@ export default async function ClientAiPage({
           ? "Anthropic"
           : /perplexity/i.test(bot)
             ? "Perplexity"
-            : /bing|microsoft/i.test(bot)
-              ? "Microsoft"
-              : /google/i.test(bot)
-                ? "Google"
-                : "Others";
+            : /google-extended/i.test(bot)
+              ? "Google-Extended (robots rule)"
+              : "Others";
       const cur = companyMap.get(company) ?? { live: 0, search: 0, training: 0 };
       if (/user|search|chat/i.test(bot)) cur.live += count;
       else if (/bot/i.test(bot)) cur.search += count;
@@ -97,7 +101,6 @@ export default async function ClientAiPage({
     }
 
     if (urlAiHits > 0) {
-      aiBotReads += urlAiHits;
       aiReadSet.add(u.url);
       if (u.statusCode === 403 || u.statusCode >= 500) blockedAiPages += 1;
       aiPagesList.push({

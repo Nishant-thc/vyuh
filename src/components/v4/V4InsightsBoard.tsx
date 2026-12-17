@@ -199,7 +199,7 @@ export function V4InsightsBoard({
                 </div>
                 <p className="text-[13px] text-[#3D3C38] leading-relaxed">
                   {selected.whyItMatters ??
-                    "Verified by E33 deterministic checks against your live search, analytics, and crawler records."}
+                    `${selected.metricLabel}: ${formatCompact(selected.metricValue)} measured across your connected sources.`}
                 </p>
               </div>
 

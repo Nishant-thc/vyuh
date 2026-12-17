@@ -19,14 +19,46 @@ export default async function AlertsPage() {
   ]);
   const canManage = user.permissions.has("manage_alerts");
 
-  const openAlerts = alerts.filter((a) => a.status === "OPEN");
-  const needsAttention = openAlerts.filter(
-    (a) => a.category !== "GOOD_NEWS" && (a.severity === "CRITICAL" || a.severity === "HIGH")
+  // Deduplicate open alerts by site + metric + type so 7d/28d/range don't show 3x
+  const seenIncidentKeys = new Set<string>();
+  const dedupedOpenAlerts = alerts
+    .filter((a) => a.status === "OPEN")
+    .filter((a) => {
+      const key = `${a.siteId}:${a.metricKey}:${a.type}`;
+      if (seenIncidentKeys.has(key)) return false;
+      seenIncidentKeys.add(key);
+      return true;
+    });
+
+  const isDataProblem = (a: (typeof dedupedOpenAlerts)[number]) =>
+    /sync|stale|tracking|coverage|connector|data_quality/i.test(
+      `${a.type} ${a.metricKey} ${a.title}`
+    );
+
+  const dataProblems = dedupedOpenAlerts.filter(isDataProblem);
+  const needsAttention = dedupedOpenAlerts.filter(
+    (a) =>
+      !isDataProblem(a) &&
+      a.category !== "GOOD_NEWS" &&
+      (a.severity === "CRITICAL" || a.severity === "HIGH")
   );
-  const quickWins = openAlerts.filter(
-    (a) => a.category === "GOOD_NEWS" || (a.severity !== "CRITICAL" && a.severity !== "HIGH")
+  const quickWins = dedupedOpenAlerts.filter(
+    (a) =>
+      !isDataProblem(a) &&
+      (a.category === "GOOD_NEWS" || (a.severity !== "CRITICAL" && a.severity !== "HIGH"))
   );
   const resolvedOrSnoozed = alerts.filter((a) => a.status !== "OPEN");
+
+  const formatMetricUnit = (metricKey: string) => {
+    const k = metricKey.toLowerCase();
+    if (k.includes("404")) return "404 pages: ";
+    if (k.includes("click")) return "Clicks: ";
+    if (k.includes("impression")) return "Impressions: ";
+    if (k.includes("session")) return "Sessions: ";
+    if (k.includes("ctr")) return "CTR: ";
+    if (k.includes("position")) return "Pos: ";
+    return "";
+  };
 
   const sevChip = (sev: string) => {
     if (sev === "CRITICAL") return "bg-[#FBE8E3] text-[#A3301B]";
@@ -90,6 +122,7 @@ export default async function AlertsPage() {
 
                 <div className="flex items-center gap-3 text-[12px]">
                   <span className="font-mono-label text-[#5C5B55] tabular-nums">
+                    {formatMetricUnit(a.metricKey)}
                     {formatCompact(a.baselineValue)} → {formatCompact(a.currentValue)}
                   </span>
                   <span className="font-mono-label text-[#6B6A64] text-[11px]">
@@ -128,7 +161,48 @@ export default async function AlertsPage() {
         )}
       </section>
 
-      {/* Section 2: Quick wins */}
+      {/* Section 2: Data problems */}
+      {dataProblems.length > 0 && (
+        <section className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-[#C98A12]" />
+              <h2 className="text-[14px] font-semibold text-[#141413]">Data problems</h2>
+            </div>
+            <span className="font-mono-label text-[11px] text-[#6B6A64]">
+              {dataProblems.length} open
+            </span>
+          </div>
+          <div className="divide-y divide-[#F1EDE4]">
+            {dataProblems.map((a) => (
+              <div
+                key={a.id}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F5] transition-colors"
+              >
+                <Link href={`/alerts/${a.id}`} className="flex-1 min-w-[260px] flex items-center gap-3 group">
+                  <span className="font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full shrink-0 bg-[#FEF3C7] text-[#92400E]">
+                    DATA
+                  </span>
+                  <span className="text-[12px] font-mono-label text-[#5C5B55] shrink-0">
+                    {a.site.client.name}
+                  </span>
+                  <span className="text-[14px] font-semibold text-[#141413] group-hover:underline truncate">
+                    {a.title}
+                  </span>
+                </Link>
+                <Link
+                  href="/connect"
+                  className="px-3 py-1 rounded-full bg-[#141413] text-white text-[11px] font-medium hover:bg-[#2C2B28]"
+                >
+                  Check sync →
+                </Link>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Section 3: Quick wins */}
       <section className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
           <div className="flex items-center gap-2">

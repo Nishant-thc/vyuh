@@ -510,16 +510,16 @@ export function V4Funnel({
 }: {
   steps: Array<{ label: string; value: number; color?: string }>;
 }) {
-  const top = Math.max(steps[0]?.value ?? 1, 1);
+  const top = Math.max(...steps.map((s) => s.value), 1);
 
   return (
     <div className="space-y-2.5">
       {steps.map((step, i) => {
-        const pct = Math.max(6, Math.round((step.value / top) * 100));
+        const pct = Math.min(100, Math.max(6, Math.round((step.value / top) * 100)));
+        const prevVal = i > 0 ? steps[i - 1].value : 0;
+        const rawRatio = prevVal > 0 ? (step.value / prevVal) * 100 : null;
         const convFromPrev =
-          i > 0 && steps[i - 1].value > 0
-            ? ((step.value / steps[i - 1].value) * 100).toFixed(1)
-            : null;
+          rawRatio !== null && rawRatio <= 100 ? rawRatio.toFixed(1) : null;
         return (
           <div key={step.label} className="space-y-1">
             <div className="flex items-center justify-between text-[12px]">
