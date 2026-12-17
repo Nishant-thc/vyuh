@@ -1347,13 +1347,17 @@ function sanitizeMcpPayload(value: unknown, seen = new WeakSet()): unknown {
   if (value instanceof Date) return value.toISOString();
   if (seen.has(value)) return undefined;
   seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeMcpPayload(item, seen));
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeMcpPayload(item, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_MCP_KEYS.has(k)) continue;
+      out[k] = sanitizeMcpPayload(v, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_MCP_KEYS.has(k)) continue;
-    out[k] = sanitizeMcpPayload(v, seen);
-  }
-  return out;
 }

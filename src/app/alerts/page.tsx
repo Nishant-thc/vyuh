@@ -3,211 +3,264 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getAlertsAndChanges } from "@/lib/semantic/queries";
 import { updateAlertStatusAction } from "@/app/actions";
-import { AlertRuleBuilder } from "@/components/AlertRuleBuilder";
-import { AlertExplainWhyButton } from "@/components/MetricReasoningPanel";
-import { AlertEvidencePanel } from "@/components/AlertEvidencePanel";
-import { formatNumber, formatRelativeTime } from "@/lib/utils";
-import { AlertTriangle, CheckCircle2, Eye, Sparkles } from "lucide-react";
+import { formatRelativeTime } from "@/lib/utils";
+import { formatCompact } from "@/components/v4/format";
 
 export const dynamic = "force-dynamic";
 
 export default async function AlertsPage() {
   const user = await getCurrentUser();
-  const [{ alerts }, authorizedSites, rules] = await Promise.all([
-    getAlertsAndChanges(user, { limit: 40 }),
+  const [{ alerts }] = await Promise.all([
+    getAlertsAndChanges(user, { limit: 60 }),
     prisma.site.findMany({
       where: { clientId: { in: user.authorizedClientIds } },
-      include: { client: true },
-      orderBy: { hostname: "asc" },
-    }),
-    prisma.alertRule.findMany({
-      where: { site: { clientId: { in: user.authorizedClientIds } } },
-      include: { site: { include: { client: true } } },
-      orderBy: { createdAt: "desc" },
+      select: { id: true },
     }),
   ]);
   const canManage = user.permissions.has("manage_alerts");
 
+  // Deduplicate open alerts by site + metric + type so 7d/28d/range don't show 3x
+  const seenIncidentKeys = new Set<string>();
+  const dedupedOpenAlerts = alerts
+    .filter((a) => a.status === "OPEN")
+    .filter((a) => {
+      const key = `${a.siteId}:${a.metricKey}:${a.type}`;
+      if (seenIncidentKeys.has(key)) return false;
+      seenIncidentKeys.add(key);
+      return true;
+    });
+
+  const isDataProblem = (a: (typeof dedupedOpenAlerts)[number]) =>
+    /sync|stale|tracking|coverage|connector|data_quality/i.test(
+      `${a.type} ${a.metricKey} ${a.title}`
+    );
+
+  const dataProblems = dedupedOpenAlerts.filter(isDataProblem);
+  const needsAttention = dedupedOpenAlerts.filter(
+    (a) =>
+      !isDataProblem(a) &&
+      a.category !== "GOOD_NEWS" &&
+      (a.severity === "CRITICAL" || a.severity === "HIGH")
+  );
+  const quickWins = dedupedOpenAlerts.filter(
+    (a) =>
+      !isDataProblem(a) &&
+      (a.category === "GOOD_NEWS" || (a.severity !== "CRITICAL" && a.severity !== "HIGH"))
+  );
+  const resolvedOrSnoozed = alerts.filter((a) => a.status !== "OPEN");
+
+  const formatMetricUnit = (metricKey: string) => {
+    const k = metricKey.toLowerCase();
+    if (k.includes("404")) return "404 pages: ";
+    if (k.includes("click")) return "Clicks: ";
+    if (k.includes("impression")) return "Impressions: ";
+    if (k.includes("session")) return "Sessions: ";
+    if (k.includes("ctr")) return "CTR: ";
+    if (k.includes("position")) return "Pos: ";
+    return "";
+  };
+
+  const sevChip = (sev: string) => {
+    if (sev === "CRITICAL") return "bg-[#FBE8E3] text-[#A3301B]";
+    if (sev === "HIGH") return "bg-[#FEF3C7] text-[#92400E]";
+    return "bg-[#F5F3EE] text-[#3D3C38]";
+  };
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Alerts & Custom Rules
+        <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
+          AGENCY · {user.authorizedClientIds.length} CLIENTS
+        </div>
+        <h1 className="font-serif-display text-[34px] leading-tight text-[#141413]">
+          Alerts
         </h1>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Standard performance alerts fire on finalised GSC data only, with two-sided reasoning
-          (why each alert is valid vs. false-positive risks). Scoped to your{" "}
-          {user.authorizedClientIds.length} authorized client(s).
+        <p className="text-[14px] text-[#5C5B55] mt-0.5">
+          Only urgent problems and quick wins, deduplicated and verified. Click any incident to open its Investigation.
         </p>
       </div>
 
-      {/* Custom Alert Builder */}
-      <AlertRuleBuilder
-        canManage={canManage}
-        sites={authorizedSites.map((s) => ({
-          siteId: s.id,
-          label: `${s.client.name} (${s.hostname})`,
-        }))}
-        rules={rules.map((r) => ({
-          id: r.id,
-          siteId: r.siteId,
-          siteName: r.site.client.name,
-          name: r.name,
-          metricKey: r.metricKey,
-          direction: r.direction,
-          thresholdPct: r.thresholdPct,
-          windowDays: r.windowDays,
-          deliveryChannel: r.deliveryChannel,
-          enabled: r.enabled,
-        }))}
-      />
+      {/* Section 1: Needs attention */}
+      <section className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#D9442B]" />
+            <h2 className="text-[14px] font-semibold text-[#141413]">
+              Needs attention
+            </h2>
+          </div>
+          <span className="font-mono-label text-[11px] text-[#6B6A64]">
+            {needsAttention.length} open
+          </span>
+        </div>
 
-      {/* Alert Triage Queue */}
-      <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900">
-          Active & Historical Alerts ({alerts.length})
-        </h2>
-        {alerts.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-            No alerts found for your authorized clients.
+        {needsAttention.length === 0 ? (
+          <div className="p-6 text-[13px] text-[#17683F]">
+            No urgent problems open across your authorized clients.
           </div>
         ) : (
-          alerts.map((a) => (
-            <div
-              key={a.id}
-              className={`bg-white border rounded-xl p-5 flex flex-col md:flex-row md:items-start justify-between gap-4 ${
-                a.status === "OPEN" && a.severity === "CRITICAL"
-                  ? "border-rose-200"
-                  : "border-slate-200"
-              }`}
-            >
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                      a.category === "GOOD_NEWS"
-                        ? "bg-emerald-50 text-emerald-700"
-                        : a.severity === "CRITICAL"
-                          ? "bg-rose-100 text-rose-800"
-                          : a.severity === "HIGH"
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-slate-100 text-slate-700"
-                    }`}
-                  >
-                    {a.category === "GOOD_NEWS" ? (
-                      <Sparkles className="h-3 w-3" />
-                    ) : a.category === "WATCH" ? (
-                      <Eye className="h-3 w-3" />
-                    ) : (
-                      <AlertTriangle className="h-3 w-3" />
-                    )}
-                    {a.severity} · {a.category}
+          <div className="divide-y divide-[#F1EDE4]">
+            {needsAttention.map((a) => (
+              <div
+                key={a.id}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F5] transition-colors"
+              >
+                <Link
+                  href={`/alerts/${a.id}`}
+                  className="flex-1 min-w-[260px] flex items-center gap-3 group"
+                >
+                  <span className={`font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full shrink-0 ${sevChip(a.severity)}`}>
+                    {a.severity}
                   </span>
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                      a.status === "OPEN"
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 text-slate-500"
-                    }`}
-                  >
-                    {a.status}
+                  <span className="text-[12px] font-mono-label text-[#5C5B55] shrink-0">
+                    {a.site.client.name}
                   </span>
-                  <Link
-                    href={`/sites/${a.siteId}/alerts`}
-                    className="text-xs font-medium text-teal-700 hover:underline"
-                  >
-                    {a.site.client.name} ({a.site.hostname})
-                  </Link>
-                  <span className="text-xs text-slate-400">
-                    Detected {formatRelativeTime(a.detectedAt)}
+                  <span className="text-[14px] font-semibold text-[#141413] group-hover:underline decoration-[#D97757]/60 underline-offset-4 truncate">
+                    {a.title}
                   </span>
-                </div>
+                </Link>
 
-                <h3 className="text-sm font-semibold text-slate-900">{a.title}</h3>
-                <p className="text-xs text-slate-600 max-w-3xl leading-relaxed">
-                  {a.summary}
-                </p>
-
-                <div className="flex items-center gap-4 pt-1 text-xs text-slate-500 tabular-nums">
-                  <span>
-                    Baseline ({a.metricKey}):{" "}
-                    <strong className="text-slate-700">
-                      {formatNumber(a.baselineValue)}
-                    </strong>
+                <div className="flex items-center gap-3 text-[12px]">
+                  <span className="font-mono-label text-[#5C5B55] tabular-nums">
+                    {formatMetricUnit(a.metricKey)}
+                    {formatCompact(a.baselineValue)} → {formatCompact(a.currentValue)}
                   </span>
-                  <span>
-                    Current:{" "}
-                    <strong className="text-slate-900">
-                      {formatNumber(a.currentValue)}
-                    </strong>
+                  <span className="font-mono-label text-[#6B6A64] text-[11px]">
+                    {formatRelativeTime(a.detectedAt)}
                   </span>
-                </div>
-
-                <div className="pt-2 space-y-2">
-                  <AlertEvidencePanel
-                    evidence={a.supportingEvidence}
-                    occurrenceCount={a.occurrenceCount}
-                    defaultExpanded={
-                      a.status === "OPEN" &&
-                      (a.severity === "CRITICAL" || a.severity === "HIGH")
-                    }
-                  />
-                  <AlertExplainWhyButton siteId={a.siteId} metricKey={a.metricKey} />
-                </div>
-              </div>
-
-              {canManage && (
-                <div className="flex items-center gap-2 shrink-0">
-                  {a.status === "OPEN" ? (
+                  {canManage && (
                     <>
-                      <form
-                        action={async () => {
-                          "use server";
-                          await updateAlertStatusAction(a.id, "RESOLVED");
-                        }}
-                      >
+                      <form action={updateAlertStatusAction.bind(null, a.id, "DISMISSED")} className="inline">
                         <button
                           type="submit"
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-teal-600 text-white hover:bg-teal-700 cursor-pointer"
+                          className="px-3 py-1 rounded-full border border-[#E7E3DA] bg-white text-[11px] font-medium text-[#5C5B55] hover:bg-[#F5F3EE] cursor-pointer"
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Resolve
+                          Snooze
                         </button>
                       </form>
-                      <form
-                        action={async () => {
-                          "use server";
-                          await updateAlertStatusAction(a.id, "DISMISSED");
-                        }}
-                      >
+                      <form action={updateAlertStatusAction.bind(null, a.id, "RESOLVED")} className="inline">
                         <button
                           type="submit"
-                          className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          className="px-3 py-1 rounded-full border border-[#E7E3DA] bg-white text-[11px] font-medium text-[#141413] hover:bg-[#141413] hover:text-white cursor-pointer"
                         >
-                          Dismiss
+                          Resolve
                         </button>
                       </form>
                     </>
-                  ) : (
-                    <form
-                      action={async () => {
-                        "use server";
-                        await updateAlertStatusAction(a.id, "OPEN");
-                      }}
-                    >
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                      >
-                        Reopen
-                      </button>
-                    </form>
                   )}
+                  <Link
+                    href={`/alerts/${a.id}`}
+                    className="px-3 py-1 rounded-full bg-[#141413] text-white text-[11px] font-medium hover:bg-[#2C2B28]"
+                  >
+                    Investigate →
+                  </Link>
                 </div>
-              )}
-            </div>
-          ))
+              </div>
+            ))}
+          </div>
         )}
-      </div>
+      </section>
+
+      {/* Section 2: Data problems */}
+      {dataProblems.length > 0 && (
+        <section className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-[#C98A12]" />
+              <h2 className="text-[14px] font-semibold text-[#141413]">Data problems</h2>
+            </div>
+            <span className="font-mono-label text-[11px] text-[#6B6A64]">
+              {dataProblems.length} open
+            </span>
+          </div>
+          <div className="divide-y divide-[#F1EDE4]">
+            {dataProblems.map((a) => (
+              <div
+                key={a.id}
+                className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F5] transition-colors"
+              >
+                <Link href={`/alerts/${a.id}`} className="flex-1 min-w-[260px] flex items-center gap-3 group">
+                  <span className="font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full shrink-0 bg-[#FEF3C7] text-[#92400E]">
+                    DATA
+                  </span>
+                  <span className="text-[12px] font-mono-label text-[#5C5B55] shrink-0">
+                    {a.site.client.name}
+                  </span>
+                  <span className="text-[14px] font-semibold text-[#141413] group-hover:underline truncate">
+                    {a.title}
+                  </span>
+                </Link>
+                <Link
+                  href="/connect"
+                  className="px-3 py-1 rounded-full bg-[#141413] text-white text-[11px] font-medium hover:bg-[#2C2B28]"
+                >
+                  Check sync →
+                </Link>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Section 3: Quick wins */}
+      <section className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#2E9E66]" />
+            <h2 className="text-[14px] font-semibold text-[#141413]">Quick wins</h2>
+          </div>
+          <span className="font-mono-label text-[11px] text-[#6B6A64]">
+            {quickWins.length} items
+          </span>
+        </div>
+
+        {quickWins.length === 0 ? (
+          <div className="p-6 text-[13px] text-[#6B6A64]">
+            No quick-win alerts queued right now.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F1EDE4]">
+            {quickWins.map((a) => (
+              <Link
+                key={a.id}
+                href={`/alerts/${a.id}`}
+                className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FAF9F5] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="font-mono-label text-[11px] text-[#5C5B55] shrink-0">
+                    {a.site.client.name}
+                  </span>
+                  <span className="text-[13px] font-medium text-[#141413] truncate">
+                    {a.title}
+                  </span>
+                </div>
+                <span className="font-mono-label text-[11px] text-[#17683F] shrink-0">
+                  Open detail →
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 3: Snoozed / resolved */}
+      {resolvedOrSnoozed.length > 0 && (
+        <details className="bg-white border border-[#E7E3DA] rounded-[22px] p-4">
+          <summary className="cursor-pointer text-[13px] font-semibold text-[#3D3C38]">
+            Snoozed &amp; resolved ({resolvedOrSnoozed.length})
+          </summary>
+          <div className="mt-3 divide-y divide-[#F1EDE4]">
+            {resolvedOrSnoozed.slice(0, 15).map((a) => (
+              <div key={a.id} className="py-2 flex items-center justify-between text-[12px]">
+                <span className="text-[#5C5B55]">
+                  <strong>{a.site.client.name}</strong> · {a.title}
+                </span>
+                <span className="font-mono-label text-[11px] text-[#6B6A64]">{a.status}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

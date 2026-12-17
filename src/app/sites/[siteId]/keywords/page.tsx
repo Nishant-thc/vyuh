@@ -1,118 +1,93 @@
 import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
-import { getKeywordIntelligence, getSiteOverview } from "@/lib/semantic/queries";
-import { getSiteQueryClassifications } from "@/lib/semantic/query-classifier";
+import { getV4ClientBundle } from "@/lib/semantic/v4-client-data";
 import { getSitePromptLibrary } from "@/lib/semantic/prompt-library";
-import { SiteSubNav } from "@/components/SiteSubNav";
-import { KeywordsAndPromptWorkspace } from "@/components/keywords/KeywordsAndPromptWorkspace";
-import { formatPosition } from "@/lib/utils";
+import { ClientTopBar } from "@/components/v4/ClientTopBar";
+import {
+  V4KeywordsPrompts,
+  type V4KeywordRow,
+  type V4PromptRow,
+} from "@/components/v4/V4KeywordsPrompts";
+
+export const dynamic = "force-dynamic";
 
 export default async function SiteKeywordsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ siteId: string }>;
+  searchParams: Promise<{ days?: string }>;
 }) {
-  const { siteId } = await params;
-  const user = await getCurrentUser();
+  const [{ siteId }, sp, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
+  const days = Number(sp.days ?? 28) || 28;
 
-  let overview;
-  let keywords;
-  let queryTags;
-  let promptLibrary;
+  let bundle;
+  let promptLib;
   try {
-    [overview, keywords, queryTags, promptLibrary] = await Promise.all([
-      getSiteOverview(user, siteId, { days: 28 }),
-      getKeywordIntelligence(user, siteId, { days: 28, limit: 100 }),
-      getSiteQueryClassifications(user, siteId, 28),
+    [bundle, promptLib] = await Promise.all([
+      getV4ClientBundle(user, siteId, days),
       getSitePromptLibrary(user, siteId),
     ]);
   } catch {
     notFound();
   }
 
-  const top3 = keywords.rows.filter((k) => k.weightedPosition <= 3.5).length;
-  const p4to10 = keywords.rows.filter(
-    (k) => k.weightedPosition > 3.5 && k.weightedPosition <= 10.5
-  ).length;
-  const p11to20 = keywords.rows.filter(
-    (k) => k.weightedPosition > 10.5 && k.weightedPosition <= 20.5
-  ).length;
-  const p21 = keywords.rows.filter((k) => k.weightedPosition > 20.5).length;
-  const total = Math.max(1, keywords.rows.length);
+  const keywordRows: V4KeywordRow[] = bundle.keywords.rows.map((q) => {
+    const intent: V4KeywordRow["intent"] = q.isBranded
+      ? "Brand"
+      : /\b(buy|price|cost|pricing|signup|demo|quote)\b/i.test(q.query)
+        ? "Buy"
+        : /\b(best|top|vs|versus|compare|review)\b/i.test(q.query)
+          ? "Compare"
+          : "Learn";
+
+    const queryType = /\bhow to\b/i.test(q.query)
+      ? "How-to"
+      : /\b(best|top)\b/i.test(q.query)
+        ? "Best / Top"
+        : /\b(vs|versus|compare)\b/i.test(q.query)
+          ? "Comparison"
+          : /\b(price|cost)\b/i.test(q.query)
+            ? "Price"
+            : /\bwhat is\b/i.test(q.query)
+              ? "What is"
+              : "General";
+
+    return {
+      query: q.query,
+      brand: q.isBranded ? "Brand" : "Non-brand",
+      intent,
+      queryType,
+      topic: bundle.topics[0]?.label ?? "General",
+      clicks: q.clicks,
+      previousClicks: q.previousClicks,
+      impressions: q.impressions,
+      position: q.weightedPosition,
+    };
+  });
+
+  const promptRows: V4PromptRow[] = (promptLib?.items ?? []).map((p) => ({
+    id: p.id,
+    prompt: p.promptText,
+    topic: p.topic || "General",
+    stage: p.funnelStage || "Awareness",
+    sourceQuery: p.sourceQueries[0] ?? "",
+    impressions: p.totalImpressions ?? 0,
+    targetPage: p.mappedUrl ?? null,
+  }));
 
   return (
-    <div className="space-y-5">
-      <SiteSubNav
+    <div className="space-y-4">
+      <ClientTopBar {...bundle.topBar} />
+      <V4KeywordsPrompts
         siteId={siteId}
-        clientName={overview.site.clientName}
-        hostname={overview.site.hostname}
-        gscProperty={overview.site.gscProperty}
-        openAlertsCount={overview.openAlerts.length}
-        activeTab="keywords"
-      />
-
-      {/* Position Summary Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-        <div className="lg:col-span-4 grid grid-cols-3 gap-3">
-          <div>
-            <div className="text-2xl font-semibold tabular-nums text-slate-900">
-              {keywords.totalCount}
-            </div>
-            <div className="text-xs text-slate-500">Tracked queries</div>
-          </div>
-          <div>
-            <div className="text-2xl font-semibold tabular-nums text-teal-700">
-              {formatPosition(overview.current.weightedPosition)}
-            </div>
-            <div className="text-xs text-slate-500">Average position</div>
-          </div>
-          <div>
-            <div className="text-2xl font-semibold tabular-nums text-emerald-700">
-              {top3}
-            </div>
-            <div className="text-xs text-slate-500">In top 3</div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-8 space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span className="font-medium text-slate-700">
-              GSC Average Position Distribution (not live SERP rank)
-            </span>
-            <span>{keywords.dateRange}</span>
-          </div>
-          <div className="h-4 w-full rounded-lg overflow-hidden flex bg-slate-100">
-            <div className="bg-emerald-500" style={{ width: `${(top3 / total) * 100}%` }} />
-            <div className="bg-teal-500" style={{ width: `${(p4to10 / total) * 100}%` }} />
-            <div className="bg-amber-400" style={{ width: `${(p11to20 / total) * 100}%` }} />
-            <div className="bg-slate-400" style={{ width: `${(p21 / total) * 100}%` }} />
-          </div>
-          <div className="flex flex-wrap gap-4 text-[11px] text-slate-600">
-            <span>
-              <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 mr-1" />
-              Top 3: <strong>{top3}</strong>
-            </span>
-            <span>
-              <span className="inline-block h-2 w-2 rounded-full bg-teal-500 mr-1" />
-              Pos 4–10: <strong>{p4to10}</strong>
-            </span>
-            <span>
-              <span className="inline-block h-2 w-2 rounded-full bg-amber-400 mr-1" />
-              Pos 11–20: <strong>{p11to20}</strong>
-            </span>
-            <span>
-              <span className="inline-block h-2 w-2 rounded-full bg-slate-400 mr-1" />
-              Pos 21+: <strong>{p21}</strong>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <KeywordsAndPromptWorkspace
-        siteId={siteId}
-        keywordRows={keywords.rows}
-        queryTags={queryTags}
-        promptLibrary={promptLibrary}
+        topics={bundle.topics}
+        keywords={keywordRows}
+        prompts={promptRows}
       />
     </div>
   );

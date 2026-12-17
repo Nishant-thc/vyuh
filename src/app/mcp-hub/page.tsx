@@ -33,6 +33,18 @@ export default async function McpHubPage() {
 
   return (
     <div className="space-y-6">
+      <div>
+        <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
+          SETUP · CLAUDE REMOTE MCP
+        </div>
+        <h1 className="font-serif-display text-[34px] leading-tight text-[#141413]">
+          MCP
+        </h1>
+        <p className="text-[14px] text-[#5C5B55] mt-0.5">
+          Connect Claude once at <code className="font-mono-label text-[12px]">/mcp</code> for live GSC, GA4, Bing, Cloudflare, Insights, and Radar access.
+        </p>
+      </div>
+
       {user.status !== "ACTIVE" && (
         <div className="max-w-3xl p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2.5">
           <ShieldAlert className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />

@@ -1,525 +1,424 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/rbac";
-import { getSiteHeader } from "@/lib/semantic/queries";
-import { getSiteAiVisibilityReport } from "@/lib/semantic/ai-visibility";
-import {
-  AI_PLATFORM_META,
-  getAiPlatformsAndPageMatrix,
-} from "@/lib/semantic/ai-platforms";
-import { SiteSubNav } from "@/components/SiteSubNav";
-import { CardExportButtons } from "@/components/CardExportButtons";
-import {
-  formatDeltaPercent,
-  formatNumber,
-  formatPosition,
-} from "@/lib/utils";
-import {
-  ArrowRight,
-  Bot,
-  Cloud,
-  Layers,
-  Search,
-  Sparkles,
-  Target,
-  TrendingUp,
-  Users,
-} from "lucide-react";
+import { getV4ClientBundle, parseBotBreakdown } from "@/lib/semantic/v4-client-data";
+import { ClientTopBar } from "@/components/v4/ClientTopBar";
+import { V4Card, V4UnavailableCard } from "@/components/v4/primitives";
+import { formatCompact } from "@/components/v4/format";
+import { V4Funnel } from "@/components/v4/charts";
 
-export default async function SiteAiLlmPage({
+export const dynamic = "force-dynamic";
+
+export default async function ClientAiPage({
   params,
   searchParams,
 }: {
   params: Promise<{ siteId: string }>;
-  searchParams: Promise<{
-    days?: string;
-    start?: string;
-    end?: string;
-    compare?: "prev" | "dod" | "wow" | "mom" | "custom";
-    cStart?: string;
-    cEnd?: string;
-  }>;
+  searchParams: Promise<{ days?: string }>;
 }) {
-  const { siteId } = await params;
-  const sp = await searchParams;
-  const days = Math.min(480, Math.max(1, Number(sp.days ?? "28") || 28));
-  const user = await getCurrentUser();
+  const [{ siteId }, sp, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
+  const days = Number(sp.days ?? 28) || 28;
+  const data = await getV4ClientBundle(user, siteId, days);
+  const {
+    topBar,
+    connections,
+    aiVis,
+    aiAssistants,
+    aiVisitorsTotal,
+    fourTool,
+    cfUrlStats,
+    pages,
+    keywords,
+  } = data;
 
-  let header;
-  let ai;
-  let platforms;
-  try {
-    const rangeOpts = {
-      days,
-      start: sp.start,
-      end: sp.end,
-      compare: sp.compare,
-      compareStart: sp.cStart,
-      compareEnd: sp.cEnd,
-    };
-    [header, ai, platforms] = await Promise.all([
-      getSiteHeader(user, siteId),
-      getSiteAiVisibilityReport(user, siteId, rangeOpts),
-      getAiPlatformsAndPageMatrix(user, siteId, rangeOpts),
-    ]);
-  } catch {
-    notFound();
+  const organicSessions =
+    fourTool.ga4.channels.find((c) => c.name === "Organic Search")?.sessions ??
+    fourTool.ga4.metrics.organicSessions;
+  const shareOfSearchPct =
+    organicSessions + aiVisitorsTotal > 0
+      ? ((aiVisitorsTotal / (organicSessions + aiVisitorsTotal)) * 100).toFixed(1)
+      : "0.0";
+  const aiSignups = aiAssistants.reduce((s, a) => s + a.keyEvents, 0);
+  const aiSignupRate =
+    aiVisitorsTotal > 0 ? ((aiSignups / aiVisitorsTotal) * 100).toFixed(1) : "0.0";
+
+  // Group AI crawlers by company (OpenAI, Google, Microsoft, Perplexity, Anthropic, Others)
+  const companyMap = new Map<
+    string,
+    { live: number; search: number; training: number }
+  >();
+  const aiPagesList: Array<{
+    url: string;
+    fetches: number;
+    status: number;
+    googleClicks: number;
+    aiVisits: number;
+    bots: string[];
+  }> = [];
+  const gscPageClicks = new Map(pages.topPages.map((p) => [p.pageUrl, p.clicks]));
+
+  const aiBotReads = fourTool.cloudflare.metrics.aiBotRequests;
+  let blockedAiPages = 0;
+  const aiReadSet = new Set<string>();
+  const isNonHtmlAsset = (url: string) =>
+    /\/(robots\.txt|sitemap[^/]*\.xml|ads\.txt|security\.txt)$|\.(xml|json|css|js|png|jpg|jpeg|svg|webp|ico|woff2?)$/i.test(
+      url.split("?")[0] ?? ""
+    );
+
+  for (const u of cfUrlStats) {
+    if (isNonHtmlAsset(u.url)) continue;
+    const bMap = parseBotBreakdown(u.botBreakdownJson);
+    let urlAiHits = 0;
+    const urlBots: string[] = [];
+
+    for (const [bot, count] of Object.entries(bMap)) {
+      // Separate search crawlers (Googlebot, Bingbot) from AI bots
+      if (!/gpt|openai|claude|anthropic|perplexity|oai|google-extended/i.test(bot)) {
+        continue;
+      }
+      const company = /gpt|oai|openai/i.test(bot)
+        ? "OpenAI"
+        : /claude|anthropic/i.test(bot)
+          ? "Anthropic"
+          : /perplexity/i.test(bot)
+            ? "Perplexity"
+            : /google-extended/i.test(bot)
+              ? "Google-Extended (robots rule)"
+              : "Others";
+      const cur = companyMap.get(company) ?? { live: 0, search: 0, training: 0 };
+      if (/user|search|chat/i.test(bot)) cur.live += count;
+      else if (/bot/i.test(bot)) cur.search += count;
+      else cur.training += count;
+      companyMap.set(company, cur);
+
+      if (/gpt|claude|perplexity|oai|anthropic/i.test(bot)) {
+        urlAiHits += count;
+        urlBots.push(bot);
+      }
+    }
+
+    if (urlAiHits > 0) {
+      aiReadSet.add(u.url);
+      if (u.statusCode === 403 || u.statusCode >= 500) blockedAiPages += 1;
+      aiPagesList.push({
+        url: u.url,
+        fetches: urlAiHits,
+        status: u.statusCode,
+        googleClicks: gscPageClicks.get(u.url) ?? 0,
+        aiVisits: u.aiViews,
+        bots: urlBots,
+      });
+    }
   }
 
+  const companyRows = Array.from(companyMap.entries())
+    .map(([name, v]) => ({ name, ...v, total: v.live + v.search + v.training }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6);
+  const maxCompany = Math.max(...companyRows.map((c) => c.total), 1);
+
+  const topGoogleIgnoredCount = pages.topPages
+    .slice(0, 50)
+    .filter((p) => !aiReadSet.has(p.pageUrl)).length;
+
+  const aioSqueezeCount = keywords.rows.filter(
+    (q) => q.weightedPosition <= 10 && q.previousClicks > 5 && q.clicks < q.previousClicks * 0.75
+  ).length;
+
   return (
-    <div className="space-y-5">
-      <SiteSubNav
-        siteId={siteId}
-        clientName={header.clientName}
-        hostname={header.hostname}
-        gscProperty={header.gscProperty}
-        openAlertsCount={header.openAlertsCount}
-        activeTab="ai"
-      />
+    <div className="space-y-4">
+      <ClientTopBar {...topBar} />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-indigo-600" />
-            AI &amp; LLM Visibility — {header.clientName}
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Unified Generative AI intelligence connecting Server/Cloudflare AI Crawlers → AI Citations → GA4 Website Users → Key Events ({ai.dateRange})
-          </p>
-        </div>
-        <CardExportButtons siteId={siteId} dataset="ga4_channels" days={days} />
+      {/* 6 Violet Doto KPI Tiles (Page 4) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[
+          { label: "AI sessions", val: connections.ga4Connected ? formatCompact(aiVisitorsTotal) : "—", sub: "GA4 referrals" },
+          { label: "AI share of organic", val: connections.ga4Connected ? `${shareOfSearchPct}%` : "—", sub: "of organic + AI" },
+          { label: "AI conv. rate", val: connections.ga4Connected ? `${aiSignupRate}%` : "—", sub: `${aiSignups} sign-ups` },
+          { label: "AI bot fetches", val: connections.cfConnected ? formatCompact(aiBotReads) : "—", sub: "Cloudflare verified" },
+          { label: "Pages read by AI", val: connections.cfConnected ? formatCompact(aiReadSet.size) : "—", sub: "unique URLs" },
+          { label: "Bing AI citations", val: connections.bingConnected ? formatCompact(aiVis.funnel.totalAiViews) : "—", sub: "Bing AI" },
+        ].map((k) => (
+          <div
+            key={k.label}
+            className="bg-white border border-[#E7E3DA] rounded-[20px] p-4 flex flex-col justify-between"
+          >
+            <div className="font-mono-label text-[10px] uppercase tracking-[0.06em] text-[#6B6A64]">
+              {k.label}
+            </div>
+            <div className="mt-2 font-doto text-[26px] font-black leading-none text-[#7357E8]">
+              {k.val}
+            </div>
+            <div className="mt-2 font-mono-label text-[10px] text-[#5C5B55]">{k.sub}</div>
+          </div>
+        ))}
       </div>
 
-      {/* 1. AI VISIBILITY RELATIONSHIP FUNNEL (Crawler -> Citation -> User -> Key Event) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              AI Citation → Crawler → User → Key Event Relationship
-            </h2>
-            <p className="text-xs text-slate-500">
-              How AI bot crawls translate into citations, human visits from ChatGPT/Perplexity/Claude, and GA4 conversions.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 text-[11px]">
-            <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 font-semibold">
-              Crawl → User ratio: {ai.funnel.crawlToUserRatioPct.toFixed(1)}%
-            </span>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 font-semibold">
-              AI Key Event Rate: {ai.funnel.aiConversionRatePct.toFixed(2)}%
-            </span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Stage 1 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span className="inline-flex items-center gap-1.5">
-                <Bot className="h-3.5 w-3.5 text-indigo-600" /> 1. AI Crawler Hits
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-slate-300 hidden lg:block" />
-            </div>
-            <div className="text-2xl font-semibold tabular-nums text-indigo-700">
-              {formatNumber(ai.funnel.aiCrawlerHits)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {ai.capabilities.hasCrawlerLogs ? (
-                <span className="font-semibold text-slate-700">
-                  {formatDeltaPercent(ai.funnel.aiCrawlerDeltaPct)} vs prior
-                </span>
-              ) : (
-                <Link href="/connect" className="text-teal-700 font-semibold hover:underline">
-                  Connect Cloudflare logs →
-                </Link>
-              )}
-            </div>
-          </div>
-
-          {/* Stage 2 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-teal-600" /> 2. Server AI Citations / Views
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-slate-300 hidden lg:block" />
-            </div>
-            <div className="text-2xl font-semibold tabular-nums text-teal-700">
-              {formatNumber(ai.funnel.totalAiViews)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {ai.capabilities.hasCrawlerLogs
-                ? `${ai.citedPageGroups.length} page groups cited`
-                : "Tracks live user-triggered AI fetches"}
-            </div>
-          </div>
-
-          {/* Stage 3 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span className="inline-flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-emerald-600" /> 3. AI Referral Sessions (GA4)
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 text-slate-300 hidden lg:block" />
-            </div>
-            <div className="text-2xl font-semibold tabular-nums text-slate-900">
-              {formatNumber(ai.funnel.aiReferralSessions)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {ai.capabilities.hasGa4AiReferrals ? (
-                <span className="font-semibold text-emerald-700">
-                  {formatDeltaPercent(ai.funnel.aiReferralDeltaPct)} vs prior
-                </span>
-              ) : (
-                "ChatGPT, Perplexity, Claude & Gemini referrals"
-              )}
-            </div>
-          </div>
-
-          {/* Stage 4 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
-            <div className="text-xs font-medium text-slate-500 inline-flex items-center gap-1.5">
-              <Target className="h-3.5 w-3.5 text-amber-600" /> 4. AI Key Events (GA4)
-            </div>
-            <div className="text-2xl font-semibold tabular-nums text-emerald-700">
-              {formatNumber(ai.funnel.aiKeyEvents)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {ai.capabilities.hasGa4KeyEvents
-                ? `$${formatNumber(Math.round(ai.funnel.aiRevenue))} attributed revenue`
-                : "Set GA4 Key Events to track AI conversions"}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 1B. PLATFORM-SPECIFIC AI CARDS (Click any platform for full drilldown) */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">
-            AI Platforms — Crawler Hits, Frequency &amp; Referral Users (Click any card to inspect)
-          </h2>
-          <span className="text-[11px] text-slate-500">5 major AI engines tracked</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {platforms.platformCards.map((pc) => (
-            <Link
-              key={pc.slug}
-              href={`/sites/${siteId}/ai/${pc.slug}?days=${days}`}
-              className="group bg-white border border-slate-200 rounded-xl p-4 shadow-2xs hover:border-teal-500 hover:shadow-sm transition-all flex flex-col justify-between gap-3"
+      {/* Who crawls you most + From crawl to customer */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-6">
+          {connections.cfConnected ? (
+            <V4Card
+              title="Who crawls you most"
+              source="ai"
+              footerText="Verified bots only · split by Live answer / Search index / Training"
             >
-              <div>
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold text-slate-900 group-hover:text-teal-800">
-                    {pc.name}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 text-slate-300 group-hover:text-teal-600 shrink-0" />
-                </div>
-                <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                  {pc.bots.join(" · ")}
-                </div>
-                <div className={`text-2xl font-semibold tabular-nums mt-2.5 ${pc.accent}`}>
-                  {formatNumber(pc.crawlerHits)}
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  {pc.weeklyFrequency} crawls/wk · {formatNumber(pc.ga4Sessions)} GA4 visits
-                </div>
+              <div className="space-y-2.5">
+                {companyRows.map((c) => (
+                  <div key={c.name} className="grid grid-cols-12 items-center gap-2 text-[12px]">
+                    <span className="col-span-3 font-medium text-[#141413] truncate">{c.name}</span>
+                    <div className="col-span-7 h-3.5 rounded-md bg-[#F5F3EE] overflow-hidden flex">
+                      <div
+                        style={{ width: `${(c.live / maxCompany) * 100}%` }}
+                        className="bg-[#141413] h-full"
+                        title={`Live answer: ${c.live}`}
+                      />
+                      <div
+                        style={{ width: `${(c.search / maxCompany) * 100}%` }}
+                        className="bg-[#7357E8] h-full"
+                        title={`Search index: ${c.search}`}
+                      />
+                      <div
+                        style={{ width: `${(c.training / maxCompany) * 100}%` }}
+                        className="bg-[#C7BBF7] h-full"
+                        title={`Training: ${c.training}`}
+                      />
+                    </div>
+                    <span className="col-span-2 text-right font-mono-label text-[11px] tabular-nums">
+                      {formatCompact(c.total)}
+                    </span>
+                  </div>
+                ))}
               </div>
-              <div className="pt-2 border-t border-slate-100 text-[10px] text-slate-500 flex items-center justify-between">
-                <span>{pc.pagesCrawledCount} pages</span>
-                <span className="font-semibold text-teal-700">Open →</span>
-              </div>
-            </Link>
-          ))}
+            </V4Card>
+          ) : (
+            <V4UnavailableCard title="Who crawls you most" source="cloudflare" />
+          )}
+        </div>
+
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="From crawl to customer"
+            source="ai"
+            href={`/sites/${siteId}/detail/ai-assistants?days=${days}`}
+            footerText="Each layer uses its own verified source"
+          >
+            <V4Funnel
+              steps={[
+                { label: "AI bot fetches (Cloudflare)", value: aiBotReads, color: "#C7BBF7" },
+                { label: "Pages read by AI", value: aiReadSet.size, color: "#7357E8" },
+                { label: "AI referral visits (GA4)", value: aiVisitorsTotal, color: "#E07B2C" },
+                { label: "AI sign-ups (GA4)", value: aiSignups, color: "#2E9E66" },
+              ]}
+            />
+          </V4Card>
         </div>
       </div>
 
-      {/* 1C. WHICH CRAWLER VISITS WHICH PAGE & HOW OFTEN (Replicate What's Working) */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-        <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div>
-            <span className="font-semibold text-slate-900">
-              Page-by-Page AI Crawler Matrix — Which Crawler Visits Which Page &amp; Frequency
-            </span>
-            <span className="ml-2 text-slate-500">
-              Spot which pages attract ChatGPT, Claude, Perplexity &amp; Gemini most so you can replicate what works
-            </span>
-          </div>
-          <span className="text-slate-500">{platforms.pageMatrix.length} URLs</span>
+      {/* Pages AI reads most table */}
+      <div className="bg-white border border-[#E7E3DA] rounded-[22px] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E7E3DA] flex items-center justify-between">
+          <h2 className="text-[14px] font-semibold text-[#141413]">Pages AI reads most</h2>
+          <span className="font-mono-label text-[11px] text-[#6B6A64]">
+            {aiPagesList.length} URLs
+          </span>
         </div>
         <div className="overflow-x-auto">
-          {platforms.pageMatrix.length === 0 ? (
-            <div className="p-5 text-xs text-slate-600 flex items-center justify-between gap-3">
-              <span>
-                Connect Cloudflare or server logs to populate the per-page AI crawler frequency matrix (ChatGPT, Claude, Perplexity, Gemini, Copilot hits per URL).
-              </span>
-              <Link href="/connect" className="text-teal-700 font-semibold hover:underline shrink-0">
-                Connect Logs →
-              </Link>
-            </div>
-          ) : (
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500 uppercase bg-slate-50/40">
-                  <th className="py-2.5 px-4">Page URL</th>
-                  <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-2.5 text-right">ChatGPT</th>
-                  <th className="py-2.5 px-2.5 text-right">Claude</th>
-                  <th className="py-2.5 px-2.5 text-right">Perplexity</th>
-                  <th className="py-2.5 px-2.5 text-right">Gemini</th>
-                  <th className="py-2.5 px-2.5 text-right">Copilot</th>
-                  <th className="py-2.5 px-3 text-right">Freq / Wk</th>
-                  <th className="py-2.5 px-4 text-right">Top Crawler</th>
+          <table className="w-full text-[13px]">
+            <thead className="bg-[#FAF9F5] border-b border-[#E7E3DA] font-mono-label text-[11px] uppercase text-[#6B6A64]">
+              <tr>
+                <th className="py-2.5 px-4 text-left">Page</th>
+                <th className="py-2.5 px-4 text-right">Fetches</th>
+                <th className="py-2.5 px-4 text-center">Status</th>
+                <th className="py-2.5 px-4 text-right">Google clicks</th>
+                <th className="py-2.5 px-4 text-right">AI visits</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1EDE4]">
+              {aiPagesList.slice(0, 10).map((p) => (
+                <tr key={p.url} className="hover:bg-[#FAF9F5]">
+                  <td className="py-2.5 px-4 font-medium text-[#141413] truncate max-w-[340px]">
+                    <Link
+                      href={`/sites/${siteId}/page360?url=${encodeURIComponent(p.url)}`}
+                      className="hover:underline"
+                    >
+                      {p.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
+                    </Link>
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono-label tabular-nums">
+                    {formatCompact(p.fetches)}
+                  </td>
+                  <td className="py-2.5 px-4 text-center">
+                    <span
+                      className={`font-mono-label text-[11px] px-2 py-0.5 rounded-full ${
+                        p.status >= 400
+                          ? "bg-[#FBE8E3] text-[#A3301B]"
+                          : "bg-[#E4F3EA] text-[#17683F]"
+                      }`}
+                    >
+                      {p.status}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono-label tabular-nums text-[#5C5B55]">
+                    {formatCompact(p.googleClicks)}
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono-label tabular-nums font-semibold">
+                    {formatCompact(p.aiVisits)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {platforms.pageMatrix.slice(0, 25).map((row) => (
-                  <tr key={row.id} className="hover:bg-slate-50/60">
-                    <td className="py-2 px-4 font-mono text-[11px] text-slate-900 max-w-[260px] truncate" title={row.url}>
-                      {row.url}
-                    </td>
-                    <td className="py-2 px-3 text-slate-500">{row.pageType}</td>
-                    <td className="py-2 px-2.5 text-right tabular-nums">{formatNumber(row.byPlatform.chatgpt)}</td>
-                    <td className="py-2 px-2.5 text-right tabular-nums">{formatNumber(row.byPlatform.claude)}</td>
-                    <td className="py-2 px-2.5 text-right tabular-nums">{formatNumber(row.byPlatform.perplexity)}</td>
-                    <td className="py-2 px-2.5 text-right tabular-nums">{formatNumber(row.byPlatform.gemini)}</td>
-                    <td className="py-2 px-2.5 text-right tabular-nums">{formatNumber(row.byPlatform.copilot)}</td>
-                    <td className="py-2 px-3 text-right tabular-nums font-semibold text-teal-700">
-                      {row.weeklyFrequency}× / wk
-                    </td>
-                    <td className="py-2 px-4 text-right">
-                      {row.dominantPlatform ? (
-                        <Link
-                          href={`/sites/${siteId}/ai/${row.dominantPlatform}`}
-                          className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[10px] font-semibold hover:bg-indigo-100"
-                        >
-                          {AI_PLATFORM_META[row.dominantPlatform].vendor}
-                        </Link>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+              ))}
+              {aiPagesList.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-[#6B6A64]">
+                    No AI bot fetches recorded for this client yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* 2. MASSIVELY CITED PAGE TYPES / GROUPS + NEWLY APPEARING PAGES IN AI */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Page Types & Custom Silos Cited by AI */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Layers className="h-4 w-4 text-teal-600" />
-              Page Types &amp; Groups Most Cited by AI (Server Data)
-            </h2>
-            <span className="text-[11px] text-slate-400">
-              {ai.capabilities.logServerType ?? "Cloudflare / Logs"}
-            </span>
+      {/* 4 Diagnostic Mini-Cards (RISK / GAP / SPEED / AIO) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bg-white border border-[#E7E3DA] rounded-[22px] p-4">
+          <span className="font-mono-label text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#FBE8E3] text-[#A3301B]">
+            Risk
+          </span>
+          <div className="mt-2 font-doto text-[28px] font-black text-[#A3301B]">
+            {blockedAiPages}
           </div>
-
-          {ai.citedPageGroups.length === 0 ? (
-            <div className="p-4 rounded-lg bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-600 space-y-1.5">
-              <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                <Cloud className="h-4 w-4 text-teal-600" /> Capability Ready — Connect Server Logs
-              </div>
-              <p>
-                Groups your URLs into Blog &amp; Guides, Products, Collections, Commercial pages, and Custom Silos to reveal which content types AI engines cite most heavily.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5 text-xs">
-              {ai.citedPageGroups.map((g) => (
-                <div key={g.groupName} className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-900">
-                      {g.groupName}{" "}
-                      <span className="text-slate-400 font-normal">({g.urlCount} URLs)</span>
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-indigo-700">{formatNumber(g.aiViews)} AI views</strong>{" "}
-                      <span className="text-slate-400">({g.shareOfAiViewsPct.toFixed(1)}%)</span>
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-indigo-600"
-                      style={{ width: `${Math.max(4, Math.round(g.shareOfAiViewsPct))}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {ai.citedCustomSilos.length > 0 && (
-            <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
-              <div className="text-[11px] font-semibold uppercase text-slate-500">
-                Your Custom Page Silos in AI
-              </div>
-              {ai.citedCustomSilos.map((s) => (
-                <div key={s.id} className="flex items-center justify-between">
-                  <Link
-                    href={`/sites/${siteId}/groups/${s.id}`}
-                    className="font-medium text-teal-700 hover:underline"
-                  >
-                    {s.name}
-                  </Link>
-                  <span className="tabular-nums text-slate-700">
-                    {formatNumber(s.aiViews)} AI views · {formatNumber(s.botRequests)} bot hits
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+          <p className="mt-1 text-[12px] text-[#5C5B55]">
+            pages return 403/5xx to AI crawlers.
+          </p>
         </div>
 
-        {/* Pages Newly Appearing in AI */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <TrendingUp className="h-4 w-4 text-emerald-600" />
-            Pages Newly Appearing &amp; Rising in AI
-          </h2>
+        <div className="bg-white border border-[#E7E3DA] rounded-[22px] p-4">
+          <span className="font-mono-label text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#FAF9F5] text-[#3D3C38] border border-[#E7E3DA]">
+            Gap
+          </span>
+          <div className="mt-2 font-doto text-[28px] font-black text-[#141413]">
+            {topGoogleIgnoredCount}
+          </div>
+          <p className="mt-1 text-[12px] text-[#5C5B55]">
+            of your top 50 Google pages were never fetched by AI.
+          </p>
+        </div>
 
-          {ai.newlyAppearingInAi.length === 0 ? (
-            <div className="p-4 rounded-lg bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-600 space-y-1.5">
-              <div className="font-semibold text-slate-800">Early AI Breakout Detection</div>
-              <p>
-                Automatically highlights newly published blogs or product pages as soon as ChatGPT-User, PerplexityBot, or ClaudeBot starts fetching and citing them.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 text-xs">
-              {ai.newlyAppearingInAi.map((p) => (
-                <div key={p.url} className="py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-mono text-[11px] text-slate-900 truncate">{p.url}</div>
-                    <div className="text-[10px] text-slate-500">{p.pageGroup}</div>
-                  </div>
-                  <div className="text-right tabular-nums shrink-0">
-                    <span className="font-semibold text-indigo-700">
-                      {formatNumber(p.aiViews)} AI views
-                    </span>
-                    <span className="ml-2 text-emerald-700 font-semibold">
-                      {formatDeltaPercent(p.changePct)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="bg-white border border-[#E7E3DA] rounded-[22px] p-4">
+          <span className="font-mono-label text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#EDE9FE] text-[#5B21B6]">
+            Assistants
+          </span>
+          <div className="mt-2 font-doto text-[28px] font-black text-[#7357E8]">
+            {aiAssistants.length}
+          </div>
+          <p className="mt-1 text-[12px] text-[#5C5B55]">
+            distinct AI platforms sending referral sessions.
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4">
+          <span className="font-mono-label text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E]">
+            AIO
+          </span>
+          <div className="mt-2 font-doto text-[26px] font-black text-[#141413]">
+            {aioSqueezeCount}
+          </div>
+          <p className="mt-1 text-[12px] text-[#5C5B55]">
+            top-10 queries kept rank but lost 25%+ clicks.
+          </p>
         </div>
       </div>
 
-      {/* 3. AI ASSISTANT REFERRERS (GA4) + BING INDEX READINESS + GSC CONVERSATIONAL QUERIES */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 space-y-4">
-          {/* GA4 AI Referrers */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-            <h2 className="text-sm font-semibold text-slate-900">
-              AI Assistant Traffic Sources (GA4)
-            </h2>
-            {ai.aiReferrers.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                No ChatGPT, Perplexity, Claude, or Gemini referral sessions recorded in GA4 for this period yet. Once AI referrals arrive, sessions and key events appear here automatically.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 text-xs">
-                {ai.aiReferrers.map((r) => (
-                  <div key={r.sourceMedium} className="py-2 flex items-center justify-between">
-                    <span className="font-medium text-slate-800">{r.sourceMedium}</span>
-                    <span className="tabular-nums">
-                      <strong>{formatNumber(r.sessions)}</strong> sessions ·{" "}
-                      <span className="text-emerald-700 font-semibold">
-                        {formatNumber(r.keyEvents)} events
-                      </span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+      {/* AI Crawl ↔ Page ↔ Referral: Relationship Module (Pages 13–15) */}
+      <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full bg-[#EDE9FE] text-[#5B21B6] font-mono-label text-[10px] font-semibold">
+                Vyuh-only
+              </span>
+              <h2 className="text-[15px] font-semibold text-[#141413]">
+                AI crawl ↔ page ↔ referral: Assistant pairing &amp; yield
+              </h2>
+            </div>
+            <p className="text-[12px] text-[#5C5B55] mt-0.5">
+              Pairs Cloudflare bot reads with GA4 AI referral sessions by assistant. Live-answer reads carry the strongest signal; Google-Extended is a robots.txt rule, not a bot.
+            </p>
           </div>
-
-          {/* Bing Index Readiness for ChatGPT Search & Copilot */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-2">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Bing Index Readiness (Powers ChatGPT Search &amp; Copilot)
-            </h2>
-            {ai.bingReadiness ? (
-              <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                  <div className="text-[10px] text-slate-500 uppercase">In Bing Index</div>
-                  <div className="text-base font-semibold tabular-nums text-teal-700 mt-0.5">
-                    {formatNumber(ai.bingReadiness.inIndex)}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                  <div className="text-[10px] text-slate-500 uppercase">Crawled</div>
-                  <div className="text-base font-semibold tabular-nums mt-0.5">
-                    {formatNumber(ai.bingReadiness.pagesCrawled)}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                  <div className="text-[10px] text-slate-500 uppercase">Crawl Errors</div>
-                  <div className="text-base font-semibold tabular-nums text-rose-700 mt-0.5">
-                    {formatNumber(ai.bingReadiness.crawlErrors)}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500">
-                Connect Bing Webmaster Tools to monitor index coverage feeding ChatGPT Search and Microsoft Copilot.
-              </p>
-            )}
-          </div>
+          <span className="font-mono-label text-[11px] text-[#6B6A64]">
+            Overall yield:{" "}
+            {aiBotReads > 0 ? ((aiVisitorsTotal / aiBotReads) * 1000).toFixed(1) : "0.0"} visits / 1K reads
+          </span>
         </div>
 
-        {/* GSC Conversational / AI Overview Trigger Queries */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-              <Search className="h-3.5 w-3.5 text-teal-600" />
-              GSC Conversational &amp; AI Overview Trigger Queries ({ai.conversationalQueries.length})
-            </span>
-            <span className="text-slate-500">5+ words &amp; question intent</span>
-          </div>
-          <div className="overflow-x-auto">
-            {ai.conversationalQueries.length === 0 ? (
-              <p className="p-5 text-xs text-slate-500">
-                No conversational queries found in this window.
-              </p>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 uppercase bg-slate-50/40">
-                    <th className="py-2 px-4">Query</th>
-                    <th className="py-2 px-3 text-right">Clicks</th>
-                    <th className="py-2 px-3 text-right">Impressions</th>
-                    <th className="py-2 px-4 text-right">Avg Position</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {ai.conversationalQueries.map((q) => (
-                    <tr key={q.query} className="hover:bg-slate-50/60">
-                      <td className="py-2 px-4 font-medium text-slate-900">{q.query}</td>
-                      <td className="py-2 px-3 text-right tabular-nums font-semibold">
-                        {formatNumber(q.clicks)}
-                      </td>
-                      <td className="py-2 px-3 text-right tabular-nums">
-                        {formatNumber(q.impressions)}
-                      </td>
-                      <td className="py-2 px-4 text-right tabular-nums">
-                        {formatPosition(q.weightedPosition)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-[12px]">
+            <thead className="bg-[#FAF9F5] border-b border-[#E7E3DA] font-mono-label text-[10px] uppercase text-[#6B6A64]">
+              <tr>
+                <th className="py-2 px-3 text-left">Assistant (GA4 referrer)</th>
+                <th className="py-2 px-3 text-left">Paired Bots (Cloudflare)</th>
+                <th className="py-2 px-3 text-left">Read type</th>
+                <th className="py-2 px-3 text-right">GA4 visits</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1EDE4]">
+              {[
+                {
+                  name: "ChatGPT (chatgpt.com)",
+                  bots: "ChatGPT-User, OAI-SearchBot, GPTBot",
+                  type: "Live answer, search index, training",
+                  visits: aiAssistants
+                    .filter((a) => /chatgpt|openai/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Perplexity (perplexity.ai)",
+                  bots: "Perplexity-User, PerplexityBot",
+                  type: "Live answer, search index",
+                  visits: aiAssistants
+                    .filter((a) => /perplexity/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Claude (claude.ai)",
+                  bots: "Claude-User, Claude-SearchBot, ClaudeBot",
+                  type: "Live answer, search index, training",
+                  visits: aiAssistants
+                    .filter((a) => /claude|anthropic/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Copilot (copilot.microsoft.com, bing.com)",
+                  bots: "Bingbot",
+                  type: "Search index",
+                  visits: aiAssistants
+                    .filter((a) => /copilot|bing/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Gemini / AI Overviews (gemini.google.com)",
+                  bots: "Googlebot (Google-Extended is a robots rule)",
+                  type: "Search index",
+                  visits: aiAssistants
+                    .filter((a) => /gemini/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+              ].map((row) => (
+                <tr key={row.name} className="hover:bg-[#FAF9F5]">
+                  <td className="py-2 px-3 font-medium text-[#141413]">{row.name}</td>
+                  <td className="py-2 px-3 font-mono-label text-[11px] text-[#5C5B55]">{row.bots}</td>
+                  <td className="py-2 px-3 text-[#5C5B55]">{row.type}</td>
+                  <td className="py-2 px-3 text-right font-mono-label font-semibold text-[#7357E8] tabular-nums">
+                    {formatCompact(row.visits)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

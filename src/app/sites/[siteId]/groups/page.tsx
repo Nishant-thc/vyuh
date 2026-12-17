@@ -39,13 +39,31 @@ export default async function SiteTrackedGroupsPage({
         activeTab="groups"
       />
 
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">
-          Custom Tracked Silos — {header.clientName}
-        </h1>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Create isolated Keyword Groups (e.g. product launch terms) and Page Groups (e.g. agency-published blogs) to highlight quick wins, surface early alerts, and prove campaign ROI.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900">
+            Custom Tracked Silos — {header.clientName}
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Create isolated Keyword Groups (e.g. product launch terms) and Page Groups (e.g. agency-published blogs) to highlight quick wins, surface early alerts, and prove campaign ROI.
+          </p>
+        </div>
+        {silos.groups.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`/sites/${siteId}/reports?groupId=${silos.groups[0].id}&preset=wow`}
+              className="px-3.5 py-1.5 rounded-full bg-white border border-[#E7E3DA] text-[12px] font-medium text-[#141413] hover:bg-[#FAF9F5]"
+            >
+              Week-on-Week Report →
+            </a>
+            <a
+              href={`/sites/${siteId}/reports?groupId=${silos.groups[0].id}&preset=mom`}
+              className="px-3.5 py-1.5 rounded-full bg-[#141413] text-white text-[12px] font-medium hover:bg-[#2C2B28]"
+            >
+              Month-on-Month Report →
+            </a>
+          </div>
+        )}
       </div>
 
       <TrackedGroupsManager

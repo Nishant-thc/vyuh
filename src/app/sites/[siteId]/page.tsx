@@ -1,677 +1,690 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { AuthorizationError, getCurrentUser } from "@/lib/auth/rbac";
+import { prisma } from "@/lib/db";
+import { getCurrentUser } from "@/lib/auth/rbac";
+import { getV4ClientBundle } from "@/lib/semantic/v4-client-data";
+import { evaluateSiteRuleLibrary } from "@/lib/semantic/rule-library";
+import { ClientTopBar } from "@/components/v4/ClientTopBar";
 import {
-  getKeywordIntelligence,
-  getPageIntelligence,
-  getSiteOverview,
-} from "@/lib/semantic/queries";
-import { getSiteAll12Insights } from "@/lib/semantic/insights";
-import { getSiteDimensions } from "@/lib/semantic/analytics";
-import { explainMetricChange } from "@/lib/semantic/metric-reasoning";
-import { getFourToolSiteOverview } from "@/lib/semantic/four-tools";
-import { SiteSubNav } from "@/components/SiteSubNav";
-import { SiteKpiReasoningBoard } from "@/components/MetricReasoningPanel";
-import { FourToolDashboard } from "@/components/FourToolDashboard";
-import { TrendChart } from "@/components/TrendChart";
-import { CardExportButtons } from "@/components/CardExportButtons";
+  DeltaChip,
+  SourceDot,
+  V4Card,
+  V4TakeawaysCard,
+  type V4Source,
+} from "@/components/v4/primitives";
+import { formatCompact } from "@/components/v4/format";
 import {
-  formatDateShort,
-  formatDeltaPercent,
-  formatNumber,
-  formatPercent,
-  formatPosition,
-} from "@/lib/utils";
-import {
-  ArrowLeft,
-  EyeOff,
-  Info,
-  Tag,
-  TrendingDown,
-  TrendingUp,
-} from "lucide-react";
+  V4Donut,
+  V4Funnel,
+  V4Heatmap,
+  V4RankedBars,
+  V4SplitBar,
+} from "@/components/v4/charts";
+import { V4ComboChart } from "@/components/v4/V4ComboChart";
 
-export default async function SiteWorkspacePage({
+export const dynamic = "force-dynamic";
+
+function ScoreRing({
+  label,
+  score,
+  color,
+}: {
+  label: string;
+  score: number;
+  color: string;
+}) {
+  const r = 24;
+  const c = 2 * Math.PI * r;
+  const dash = (Math.min(100, Math.max(0, score)) / 100) * c;
+  return (
+    <div className="flex flex-col items-center gap-1.5">
+      <div className="relative h-16 w-16 flex items-center justify-center">
+        <svg viewBox="0 0 60 60" className="h-16 w-16 -rotate-90">
+          <circle cx="30" cy="30" r={r} fill="none" stroke="#F1EDE4" strokeWidth="6" />
+          <circle
+            cx="30"
+            cy="30"
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth="6"
+            strokeDasharray={`${dash} ${c}`}
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="absolute font-doto text-[16px] font-black text-[#141413]">
+          {score}
+        </span>
+      </div>
+      <span className="font-mono-label text-[11px] uppercase text-[#5C5B55]">{label}</span>
+    </div>
+  );
+}
+
+export default async function ClientOverviewPage({
   params,
   searchParams,
 }: {
   params: Promise<{ siteId: string }>;
-  searchParams: Promise<{
-    days?: string;
-    start?: string;
-    end?: string;
-    compare?: "prev" | "dod" | "wow" | "mom" | "custom";
-    cStart?: string;
-    cEnd?: string;
-  }>;
+  searchParams: Promise<{ days?: string }>;
 }) {
-  const { siteId } = await params;
-  const sp = await searchParams;
-  const parsedDays = Number(sp.days);
-  const days = parsedDays >= 1 && parsedDays <= 480 ? parsedDays : 28;
-  const user = await getCurrentUser();
+  const [{ siteId }, sp, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
+  const days = Number(sp.days ?? 28) || 28;
+  const data = await getV4ClientBundle(user, siteId, days);
 
-  let overview;
-  let keywords;
-  let pages;
-  let insights;
-  let dimensions;
-  let initialClicksReasoning;
-  let fourTools;
+  const ga4Daily = await prisma.ga4DailyFact.findMany({
+    where: {
+      siteId,
+      date: { gte: data.win.currentStart, lte: data.win.currentEnd },
+    },
+    orderBy: { date: "asc" },
+  });
+  const ga4ByDate = new Map(ga4Daily.map((d) => [d.date, d.sessions]));
 
-  try {
-    [
-      overview,
-      keywords,
-      pages,
-      insights,
-      dimensions,
-      initialClicksReasoning,
-      fourTools,
-    ] = await Promise.all([
-      getSiteOverview(user, siteId, {
-        days,
-        start: sp.start,
-        end: sp.end,
-        compare: sp.compare,
-        compareStart: sp.cStart,
-        compareEnd: sp.cEnd,
-        includeProvisional: false,
-      }),
-      getKeywordIntelligence(user, siteId, { days, limit: 10 }),
-      getPageIntelligence(user, siteId, { days, limit: 10 }),
-      getSiteAll12Insights(user, siteId),
-      getSiteDimensions(user, siteId, { days }),
-      explainMetricChange(user, {
-        siteId,
-        metric: "clicks",
-        days,
-        start: sp.start,
-        end: sp.end,
-        compare: sp.compare,
-        compareStart: sp.cStart,
-        compareEnd: sp.cEnd,
-        includeProvisional: false,
-      }),
-      getFourToolSiteOverview(user, siteId, {
-        days,
-        start: sp.start,
-        end: sp.end,
-        compare: sp.compare,
-        compareStart: sp.cStart,
-        compareEnd: sp.cEnd,
-        includePreliminary: true,
-      }),
-    ]);
-  } catch (err) {
-    if (err instanceof AuthorizationError && err.statusCode === 403) {
-      return (
-        <div className="max-w-xl mx-auto mt-12 bg-white border border-rose-200 rounded-xl p-6">
-          <h1 className="text-lg font-semibold text-rose-800">
-            403 — Client Access Denied
-          </h1>
-          <p className="mt-2 text-sm text-slate-600">{err.message}</p>
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 mt-4 text-sm font-medium text-teal-700 hover:underline"
-          >
-            <ArrowLeft className="h-4 w-4" /> Back to Authorized Portfolio
-          </Link>
-        </div>
-      );
-    }
-    notFound();
-  }
+  const {
+    topBar,
+    connections,
+    verifications,
+    overview,
+    fourTool,
+    aiVis,
+    aiAssistants,
+    aiVisitorsTotal,
+    takeaways,
+    topics,
+    botMatrix,
+    cfUrlStats,
+    visibilityScores,
+  } = data;
 
-  const totalBrandedVisible =
-    overview.brandedSplit.branded.clicks + overview.brandedSplit.nonBranded.clicks;
-  const brandedShare =
-    totalBrandedVisible > 0
-      ? overview.brandedSplit.branded.clicks / totalBrandedVisible
-      : 0;
+  const comparisonHidden = verifications.gsc.baselineCoveragePct < 60;
+  const baselinePct = verifications.gsc.baselineCoveragePct;
 
-  // Group pages by Page Type for inline bar comparison
-  const pageTypeMap = new Map<string, { clicks: number; impressions: number; count: number }>();
-  for (const p of pages.topPages) {
-    const cur = pageTypeMap.get(p.pageType) ?? { clicks: 0, impressions: 0, count: 0 };
-    cur.clicks += p.clicks;
-    cur.impressions += p.impressions;
-    cur.count += 1;
-    pageTypeMap.set(p.pageType, cur);
-  }
-  const pageTypes = Array.from(pageTypeMap.entries())
-    .map(([name, v]) => ({ name, ...v }))
-    .sort((a, b) => b.clicks - a.clicks);
+  const aiBotReads = fourTool.cloudflare.metrics.aiBotRequests;
+  const botErrors = cfUrlStats.filter((u) => u.statusCode >= 500).length;
+  const botErrorRatePct =
+    cfUrlStats.length > 0 ? ((botErrors / cfUrlStats.length) * 100).toFixed(1) : "0.0";
 
-  const maxBucketClicks = Math.max(1, ...overview.buckets.map((b) => b.clicks));
-  const maxPageTypeClicks = Math.max(1, ...pageTypes.map((p) => p.clicks));
-  const maxKeywordClicks = Math.max(1, ...keywords.rows.map((k) => k.clicks));
-  const maxPageClicks = Math.max(1, ...pages.topPages.map((p) => p.clicks));
+  const isIndianClient =
+    /\.in\b|nayara|mgmotor|tata|flipkart|zomato|swiggy|paytm/i.test(
+      `${data.site.hostname} ${data.site.client.name}`
+    );
+  const currencySymbol = isIndianClient ? "₹" : "$";
+  const keyEventLabel = /nayara/i.test(data.site.client.name) ? "Dealer enquiries" : "Key events";
 
-  // Position bands across visible queries
-  const bands = {
-    top3: keywords.rows.filter((q) => q.weightedPosition <= 3.5).length,
-    p4to10: keywords.rows.filter((q) => q.weightedPosition > 3.5 && q.weightedPosition <= 10.5).length,
-    p11to20: keywords.rows.filter((q) => q.weightedPosition > 10.5 && q.weightedPosition <= 20.5).length,
-    p21plus: keywords.rows.filter((q) => q.weightedPosition > 20.5).length,
+  // Row 1: 8-Tile Compact KPI Strip
+  const kpiStrip: Array<{
+    label: string;
+    source: V4Source;
+    connected: boolean;
+    value: string;
+    deltaPct?: number | null;
+    href: string;
+  }> = [
+    {
+      label: "Google clicks",
+      source: "gsc",
+      connected: connections.gscConnected,
+      value: formatCompact(overview.current.clicks),
+      deltaPct: overview.deltas.clicksPct,
+      href: `/sites/${siteId}/detail/search-clicks?days=${days}`,
+    },
+    {
+      label: "Bing clicks",
+      source: "bing",
+      connected: connections.bingConnected,
+      value: formatCompact(fourTool.bing.metrics.clicks),
+      deltaPct: fourTool.bing.deltas.clicksPct,
+      href: `/sites/${siteId}/detail/google-vs-bing?days=${days}`,
+    },
+    {
+      label: "Organic sessions",
+      source: "ga4",
+      connected: connections.ga4Connected,
+      value: formatCompact(fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions),
+      deltaPct: fourTool.ga4.deltas.sessionsPct,
+      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
+    },
+    {
+      label: keyEventLabel,
+      source: "ga4",
+      connected: connections.ga4Connected,
+      value: formatCompact(fourTool.ga4.metrics.keyEvents),
+      deltaPct: fourTool.ga4.deltas.keyEventsPct,
+      href: `/sites/${siteId}/ga4`,
+    },
+    {
+      label: "Revenue",
+      source: "ga4",
+      connected: connections.ga4Connected,
+      value:
+        fourTool.ga4.metrics.revenue > 0
+          ? `${currencySymbol}${formatCompact(fourTool.ga4.metrics.revenue)}`
+          : "—",
+      deltaPct: fourTool.ga4.deltas.revenuePct,
+      href: `/sites/${siteId}/ga4`,
+    },
+    {
+      label: "AI visits",
+      source: "ai",
+      connected: connections.ga4Connected,
+      value: formatCompact(aiVisitorsTotal),
+      href: `/sites/${siteId}/detail/ai-assistants?days=${days}`,
+    },
+    {
+      label: "AI bot reads",
+      source: "cloudflare",
+      connected: connections.cfConnected,
+      value: formatCompact(aiBotReads),
+      deltaPct: fourTool.cloudflare.deltas.requestsPct,
+      href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
+    },
+    {
+      label: "Bot error rate",
+      source: "cloudflare",
+      connected: connections.cfConnected,
+      value: `${botErrorRatePct}%`,
+      href: `/sites/${siteId}/crawlers`,
+    },
+  ];
+
+  // Exact midpoint click change decomposition for "Why it moved" (Google-only)
+  const c1 = overview.previous.clicks;
+  const c2 = overview.current.clicks;
+  const i1 = overview.previous.impressions;
+  const i2 = overview.current.impressions;
+  const ctr1 = i1 > 0 ? c1 / i1 : 0;
+  const ctr2 = i2 > 0 ? c2 / i2 : 0;
+  const demandComponent = Math.round((i2 - i1) * ((ctr1 + ctr2) / 2));
+  const ctrComponent = Math.round((ctr2 - ctr1) * ((i1 + i2) / 2));
+  const totalDelta = c2 - c1;
+  const posDelta = Math.round(overview.deltas.positionDelta * 10);
+
+  const drivers = [
+    { label: "Search demand", value: demandComponent },
+    { label: "CTR (SERP)", value: ctrComponent },
+    { label: "Ranking shift", value: posDelta },
+  ];
+  const maxDriver = Math.max(...drivers.map((d) => Math.abs(d.value ?? 0)), 1);
+
+  const ruleFindings = evaluateSiteRuleLibrary(data);
+  const topGrow = ruleFindings.find((f) => f.lane === "Grow");
+  const topProtect = ruleFindings.find((f) => f.lane === "Protect");
+  const topAi = ruleFindings.find((f) => f.lane === "AI-first");
+
+  const orgSessions = fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions;
+  const engagedSessions = Math.min(
+    orgSessions,
+    Math.round(orgSessions * fourTool.ga4.metrics.engagementRate)
+  );
+  const trackingRatio =
+    overview.current.clicks > 0 ? (orgSessions / overview.current.clicks).toFixed(2) : "—";
+
+  const channelColors: Record<string, string> = {
+    "Organic Search": "#3B6FD8",
+    Direct: "#141413",
+    "Paid Search": "#E07B2C",
+    "Organic Social": "#128C84",
+    Referral: "#C98A12",
+    "AI Assistants": "#7357E8",
   };
-  const totalBandQueries = Math.max(1, keywords.rows.length);
+  const trafficSlices = fourTool.ga4.channels.slice(0, 5).map((ch) => ({
+    label: ch.name,
+    value: ch.sessions,
+    color: channelColors[ch.name] ?? "#8B8A82",
+  }));
+
+  const brandClicks = overview.brandedSplit.branded.clicks;
+  const nonBrandClicks = overview.brandedSplit.nonBranded.clicks;
+
+  const healthScore = Math.max(
+    10,
+    Math.min(
+      100,
+      Math.round(
+        (connections.gscConnected ? 35 : 0) +
+          (connections.ga4Connected ? 25 : 0) +
+          (connections.bingConnected ? 15 : 0) +
+          (connections.cfConnected ? 15 : 0) +
+          (overview.openAlerts.length === 0 ? 10 : Math.max(0, 10 - overview.openAlerts.length * 2))
+      )
+    )
+  );
 
   return (
-    <div className="space-y-5">
-      <SiteSubNav
-        siteId={siteId}
-        clientName={overview.site.clientName}
-        hostname={overview.site.hostname}
-        gscProperty={overview.site.gscProperty}
-        openAlertsCount={overview.openAlerts.length}
-        activeTab="overview"
-      />
+    <div className="space-y-4">
+      <ClientTopBar {...topBar} />
 
-      {/* Provenance & Date Range Switcher Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3.5 py-2">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="flex items-center bg-slate-100 rounded-md p-0.5">
-            {[7, 28, 60].map((d) => (
-              <Link
-                key={d}
-                href={`/sites/${siteId}?days=${d}`}
-                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
-                  days === d
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Last {d}d
-              </Link>
-            ))}
-          </div>
-          <span className="inline-flex items-center gap-1.5">
-            <Info className="h-3.5 w-3.5 text-teal-600" />
-            <strong>{overview.provenance.source}</strong> · {overview.provenance.dateRange} vs{" "}
-            {overview.provenance.comparisonRange}
+      {/* Baseline incomplete banner (<95% synced) */}
+      {comparisonHidden && (
+        <div className="bg-[#FEF6E6] border border-[#E7D4A8] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#5C4818]">
+          <span>
+            <strong>Comparison hidden.</strong> Only {baselinePct}% of the baseline window is
+            synced, so period deltas are suppressed until backfill completes.
           </span>
-        </div>
-        <span className="text-amber-700 font-medium">
-          {overview.preliminary.daysCount > 0
-            ? `${overview.preliminary.daysCount} fresh/preliminary GSC days (${formatNumber(overview.preliminary.clicks)} clicks) shaded on chart & separated from finalized totals`
-            : "All GSC days in window are finalized"}
-        </span>
-      </div>
-
-      {/* Unified All 4 Tools Dashboard (GSC Finalized + Fresh, GA4, Cloudflare, Bing) */}
-      <FourToolDashboard data={fourTools} />
-
-      {/* Headline KPIs + Interactive "Explain why" AI Metric Reasoning */}
-      <SiteKpiReasoningBoard
-        siteId={siteId}
-        days={days}
-        current={overview.current}
-        previous={overview.previous}
-        deltas={overview.deltas}
-        initialExplanation={initialClicksReasoning}
-      />
-
-      {/* Main Performance Trend */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Performance Trend (28d vs Previous Period)
-            </h2>
-            <p className="text-xs text-slate-500">
-              Solid teal: current clicks · Dashed slate: previous period · Amber shade:
-              provisional days
-            </p>
-          </div>
           <Link
-            href={`/sites/${siteId}/insights`}
-            className="text-xs font-medium text-teal-700 hover:underline"
+            href="/connect"
+            className="px-3.5 py-1.5 rounded-full bg-[#141413] text-white text-[12px] font-medium hover:bg-[#2C2B28]"
           >
-            Explore all 12 Insights →
+            Backfill 16 months
           </Link>
         </div>
-        <TrendChart data={overview.dailySeries} />
-      </div>
-
-      {/* 2-Column Inline Bar Tables: Keyword Buckets | Page Types */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Keyword Buckets ({overview.buckets.length})
-            </h2>
-            <CardExportButtons siteId={siteId} dataset="buckets" days={days} />
-          </div>
-          <div className="space-y-2.5">
-            {overview.buckets.map((b) => (
-              <div key={b.name} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-800">{b.name}</span>
-                  <span className="tabular-nums text-slate-600">
-                    <strong className="text-slate-900">{formatNumber(b.clicks)}</strong>{" "}
-                    clicks · {formatNumber(b.impressions)} impr · Pos{" "}
-                    {formatPosition(b.weightedPosition)}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-teal-600 rounded-full"
-                    style={{ width: `${Math.max(4, (b.clicks / maxBucketClicks) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Content / Page Types ({pageTypes.length})
-            </h2>
-            <span className="text-[11px] text-slate-400">28d finalised</span>
-          </div>
-          <div className="space-y-2.5">
-            {pageTypes.map((pt) => (
-              <div key={pt.name} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-800">
-                    {pt.name}{" "}
-                    <span className="text-slate-400">({pt.count} URLs)</span>
-                  </span>
-                  <span className="tabular-nums text-slate-600">
-                    <strong className="text-slate-900">{formatNumber(pt.clicks)}</strong>{" "}
-                    clicks · {formatNumber(pt.impressions)} impr
-                  </span>
-                </div>
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-indigo-500 rounded-full"
-                    style={{
-                      width: `${Math.max(4, (pt.clicks / maxPageTypeClicks) * 100)}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 2-Column Inline Bar Tables: Top Keywords | Top Pages */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Top Keywords ({keywords.totalCount})
-            </h2>
-            <div className="flex items-center gap-2">
-              <CardExportButtons siteId={siteId} dataset="queries" days={days} />
-              <Link
-                href={`/sites/${siteId}/keywords`}
-                className="text-xs font-medium text-teal-700 hover:underline"
-              >
-                All →
-              </Link>
-            </div>
-          </div>
-          <div className="space-y-2.5">
-            {keywords.rows.slice(0, 7).map((q) => (
-              <div key={q.query} className="space-y-1">
-                <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="font-medium text-slate-800 truncate">{q.query}</span>
-                  <span className="tabular-nums shrink-0 flex items-center gap-2">
-                    <strong className="text-slate-900">{formatNumber(q.clicks)}</strong>
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        q.clicksDeltaPct >= 0 ? "text-emerald-700" : "text-rose-700"
-                      }`}
-                    >
-                      {formatDeltaPercent(q.clicksDeltaPct)}
-                    </span>
-                    <span className="text-slate-400">
-                      #{formatPosition(q.weightedPosition)}
-                    </span>
-                  </span>
-                </div>
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-teal-500 rounded-full"
-                    style={{ width: `${Math.max(4, (q.clicks / maxKeywordClicks) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Top Pages ({pages.topPages.length})
-            </h2>
-            <div className="flex items-center gap-2">
-              <CardExportButtons siteId={siteId} dataset="pages" days={days} />
-              <Link
-                href={`/sites/${siteId}/insights`}
-                className="text-xs font-medium text-teal-700 hover:underline"
-              >
-                Audit →
-              </Link>
-            </div>
-          </div>
-          <div className="space-y-2.5">
-            {pages.topPages.slice(0, 7).map((p) => (
-              <div key={p.pageUrl} className="space-y-1">
-                <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="font-medium text-slate-800 truncate">
-                    {p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                  </span>
-                  <span className="tabular-nums shrink-0 flex items-center gap-2">
-                    <strong className="text-slate-900">{formatNumber(p.clicks)}</strong>
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        p.clicksDeltaPct >= 0 ? "text-emerald-700" : "text-rose-700"
-                      }`}
-                    >
-                      {formatDeltaPercent(p.clicksDeltaPct)}
-                    </span>
-                  </span>
-                </div>
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-slate-700 rounded-full"
-                    style={{ width: `${Math.max(4, (p.clicks / maxPageClicks) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Gaining vs Losing Pages Spotlight */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <TrendingUp className="h-4 w-4 text-emerald-600" />
-              Pages Gaining Clicks ({insights.trendingPages.count})
-            </div>
-            <Link
-              href={`/sites/${siteId}/insights`}
-              className="text-xs text-teal-700 hover:underline"
-            >
-              Trending report →
-            </Link>
-          </div>
-          {insights.trendingPages.items.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No pages gained &gt;10% over the previous period.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 text-xs">
-              {insights.trendingPages.items.slice(0, 4).map((p) => (
-                <div key={p.pageUrl} className="py-2 flex items-center justify-between">
-                  <span className="font-medium text-slate-800 truncate">
-                    {p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                  </span>
-                  <span className="tabular-nums font-semibold text-emerald-700">
-                    +{formatNumber(p.gainedClicks)} ({formatDeltaPercent(p.deltaPct)})
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <TrendingDown className="h-4 w-4 text-rose-600" />
-              Pages Losing Clicks ({insights.contentDecay.count})
-            </div>
-            <Link
-              href={`/sites/${siteId}/insights`}
-              className="text-xs text-teal-700 hover:underline"
-            >
-              Content decay →
-            </Link>
-          </div>
-          {insights.contentDecay.items.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No material content decay detected in this period.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 text-xs">
-              {insights.contentDecay.items.slice(0, 4).map((p) => (
-                <div key={p.pageUrl} className="py-2 flex items-center justify-between">
-                  <span className="font-medium text-slate-800 truncate">
-                    {p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/"}
-                  </span>
-                  <span className="tabular-nums font-semibold text-rose-700">
-                    -{formatNumber(p.lostClicks)} (-{p.decayPercent.toFixed(1)}%)
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Position Distribution + Branded vs Non-Branded + Hidden Term Gap */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-900">
-            Keyword Position Bands
-          </div>
-          <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-100">
-            <div
-              className="bg-emerald-500"
-              style={{ width: `${(bands.top3 / totalBandQueries) * 100}%` }}
-            />
-            <div
-              className="bg-teal-500"
-              style={{ width: `${(bands.p4to10 / totalBandQueries) * 100}%` }}
-            />
-            <div
-              className="bg-amber-400"
-              style={{ width: `${(bands.p11to20 / totalBandQueries) * 100}%` }}
-            />
-            <div
-              className="bg-slate-400"
-              style={{ width: `${(bands.p21plus / totalBandQueries) * 100}%` }}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-            <div className="flex justify-between p-2 rounded bg-slate-50">
-              <span className="text-emerald-700 font-medium">Top 3</span>
-              <span className="font-semibold tabular-nums">{bands.top3}</span>
-            </div>
-            <div className="flex justify-between p-2 rounded bg-slate-50">
-              <span className="text-teal-700 font-medium">Pos 4–10</span>
-              <span className="font-semibold tabular-nums">{bands.p4to10}</span>
-            </div>
-            <div className="flex justify-between p-2 rounded bg-slate-50">
-              <span className="text-amber-700 font-medium">Pos 11–20</span>
-              <span className="font-semibold tabular-nums">{bands.p11to20}</span>
-            </div>
-            <div className="flex justify-between p-2 rounded bg-slate-50">
-              <span className="text-slate-600 font-medium">Pos 21+</span>
-              <span className="font-semibold tabular-nums">{bands.p21plus}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              <Tag className="h-4 w-4 text-teal-600" />
-              Branded vs Non-Branded
-            </div>
-            <Link
-              href={`/sites/${siteId}/settings`}
-              className="text-[11px] text-teal-700 hover:underline"
-            >
-              Edit terms
-            </Link>
-          </div>
-          <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex">
-            <div
-              className="bg-teal-600"
-              style={{ width: `${Math.round(brandedShare * 100)}%` }}
-            />
-            <div className="bg-indigo-500 flex-1" />
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-2.5 rounded-lg bg-teal-50/70 border border-teal-100">
-              <div className="text-teal-800 font-medium">Branded</div>
-              <div className="text-base font-semibold tabular-nums">
-                {formatNumber(overview.brandedSplit.branded.clicks)}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                {formatPercent(brandedShare)}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-100">
-              <div className="text-indigo-800 font-medium">Non-Branded</div>
-              <div className="text-base font-semibold tabular-nums">
-                {formatNumber(overview.brandedSplit.nonBranded.clicks)}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                {formatPercent(1 - brandedShare)}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-            <EyeOff className="h-4 w-4 text-amber-600" />
-            Hidden / Anonymised Terms
-          </div>
-          <p className="text-xs text-slate-500">
-            Authoritative property totals vs visible query-row sum:
-          </p>
-          <div className="space-y-1 text-xs tabular-nums">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Authoritative Total</span>
-              <span className="font-semibold">
-                {formatNumber(overview.hiddenTermGap.authoritativeClicks)}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Visible Query Sum</span>
-              <span>{formatNumber(overview.hiddenTermGap.visibleQueryClicks)}</span>
-            </div>
-            <div className="flex justify-between pt-1.5 border-t border-slate-100 font-semibold text-amber-800">
-              <span>Hidden Gap</span>
-              <span>
-                {formatNumber(overview.hiddenTermGap.hiddenClicks)} (
-                {formatPercent(overview.hiddenTermGap.hiddenClicksShare)})
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Devices, Countries & Search Types Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-900">Devices</div>
-          <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-100">
-            {dimensions.devices.map((d, idx) => (
-              <div
-                key={d.value}
-                className={
-                  idx === 0
-                    ? "bg-teal-600"
-                    : idx === 1
-                      ? "bg-indigo-500"
-                      : "bg-amber-400"
-                }
-                style={{ width: `${Math.round(d.share * 100)}%` }}
-              />
-            ))}
-          </div>
-          <div className="space-y-2 text-xs pt-1">
-            {dimensions.devices.map((d) => (
-              <div key={d.value} className="flex items-center justify-between">
-                <span className="font-medium text-slate-700">{d.value}</span>
-                <span className="tabular-nums text-slate-600">
-                  <strong className="text-slate-900">{formatPercent(d.share)}</strong> ·{" "}
-                  {formatNumber(d.clicks)} clicks
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-900">Top Countries</div>
-          <div className="space-y-2 text-xs">
-            {dimensions.countries.slice(0, 5).map((c) => (
-              <div key={c.value} className="flex items-center justify-between">
-                <span className="font-medium text-slate-800">{c.value}</span>
-                <span className="tabular-nums flex items-center gap-2">
-                  <strong className="text-slate-900">{formatNumber(c.clicks)}</strong>
-                  <span className="text-slate-400">{formatPercent(c.share)}</span>
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      c.clicksDeltaPct >= 0 ? "text-emerald-700" : "text-rose-700"
-                    }`}
-                  >
-                    {formatDeltaPercent(c.clicksDeltaPct)}
-                  </span>
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-900">Search Types</div>
-          <div className="space-y-2 text-xs">
-            {dimensions.searchTypes.map((st) => (
-              <div key={st.value} className="flex items-center justify-between">
-                <span className="font-medium text-slate-800">{st.value}</span>
-                <span className="tabular-nums text-slate-600">
-                  <strong className="text-slate-900">{formatNumber(st.clicks)}</strong>{" "}
-                  clicks ({formatPercent(st.share)})
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Annotations Strip */}
-      {overview.annotations.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Recent Timeline Annotations
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {overview.annotations.slice(0, 3).map((a) => (
-              <div
-                key={a.id}
-                className="p-3 rounded-lg border border-slate-100 bg-slate-50/70 text-xs"
-              >
-                <div className="text-[11px] text-teal-700 font-medium">
-                  {formatDateShort(a.date)} · {a.category}
-                </div>
-                <div className="font-semibold text-slate-900 mt-0.5">{a.title}</div>
-                {a.description && (
-                  <div className="text-slate-500 mt-0.5 line-clamp-2">
-                    {a.description}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
       )}
+
+      {/* ROW 1 (12): 8-Tile Compact KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+        {kpiStrip.map((tile) => (
+          <Link
+            key={tile.label}
+            href={tile.connected ? tile.href : "/connect"}
+            className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[18px] p-3 flex flex-col justify-between transition-colors"
+          >
+            <div className="flex items-center gap-1.5 font-mono-label text-[10px] uppercase tracking-[0.05em] text-[#6B6A64] truncate">
+              <SourceDot source={tile.source} />
+              <span className="truncate">{tile.label}</span>
+            </div>
+            <div className="mt-2 font-doto text-[24px] font-black leading-none text-[#141413]">
+              {tile.connected ? tile.value : "—"}
+            </div>
+            <div className="mt-2">
+              {tile.connected ? (
+                <DeltaChip
+                  deltaPct={tile.deltaPct}
+                  comparisonHidden={comparisonHidden}
+                  baselinePct={baselinePct}
+                />
+              ) : (
+                <span className="inline-flex px-2 py-0.5 rounded-full border border-[#E7E3DA] bg-[#FAF9F5] font-mono-label text-[10px] text-[#5C5B55]">
+                  Connect
+                </span>
+              )}
+            </div>
+          </Link>
+        ))}
+      </div>
+
+      {/* ROW 2 (4 + 8): Takeaways (Dark) + All Search & Site Traffic */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4TakeawaysCard
+            title="Takeaways"
+            items={takeaways}
+            footerText="Top findings across connected sources"
+            href={`/sites/${siteId}/insights`}
+          />
+        </div>
+        <div className="col-span-12 lg:col-span-8 bg-white border border-[#E7E3DA] rounded-[20px] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <Link
+              href={`/sites/${siteId}/detail/search-clicks?days=${days}`}
+              className="text-[15px] font-semibold text-[#141413] hover:underline"
+            >
+              All search + site traffic
+            </Link>
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-label text-[#5C5B55]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#3B6FD8]" />
+                Google clicks
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3 bg-[#E07B2C]" />
+                {connections.ga4Connected ? "Organic sessions" : "GA4 · no data"}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-provisional-hatch border border-[#3B6FD8]" />
+                Provisional
+              </span>
+            </div>
+          </div>
+          <V4ComboChart
+            series={overview.dailySeries.map((d) => ({
+              date: d.date,
+              clicks: d.clicks,
+              sessions: ga4ByDate.has(d.date) ? ga4ByDate.get(d.date) : undefined,
+              isProvisional: d.isProvisional,
+              eventLabel: overview.annotations.find((a) => a.date === d.date)?.title,
+            }))}
+          />
+        </div>
+      </div>
+
+      {/* ROW 3 (4 + 4 + 4): Visibility Scores (Vyuh-only) + Why it moved + Search to conversion (Vyuh-only) */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Visibility scores"
+            source="combined"
+            rightSlot={
+              <span className="px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E7E3DA] font-mono-label text-[10px] text-[#5C5B55]">
+                Vyuh-only
+              </span>
+            }
+            footerText="Composite: ranks, CTR, index, AI access"
+            href={`/sites/${siteId}/insights`}
+          >
+            <div className="flex items-center justify-around py-3">
+              <ScoreRing label="SEO" score={visibilityScores.seo} color="#3B6FD8" />
+              <ScoreRing label="AEO" score={visibilityScores.aeo} color="#7357E8" />
+              <ScoreRing label="GEO" score={visibilityScores.geo} color="#128C84" />
+            </div>
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4 bg-white border border-[#E7E3DA] rounded-[20px] p-4 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-[14px] font-semibold text-[#141413]">Why it moved</h2>
+              <span className="font-mono-label text-[11px] uppercase text-[#6B6A64]">
+                GOOGLE: {totalDelta >= 0 ? `+${formatCompact(totalDelta)}` : `-${formatCompact(Math.abs(totalDelta))}`}
+              </span>
+            </div>
+            <div className="space-y-3">
+              {drivers.map((d) => {
+                const v = d.value;
+                const widthPct =
+                  v === null ? 0 : Math.max(6, Math.round((Math.abs(v) / maxDriver) * 100));
+                return (
+                  <div key={d.label} className="grid grid-cols-12 items-center gap-2 text-[12px]">
+                    <span className="col-span-4 text-[#3D3C38]">{d.label}</span>
+                    <div className="col-span-6 h-2.5 rounded-full bg-[#F5F3EE] overflow-hidden">
+                      {v !== null && (
+                        <div
+                          className={`h-full rounded-full ${
+                            v >= 0 ? "bg-[#2E9E66]" : "bg-[#D9442B]"
+                          }`}
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      )}
+                    </div>
+                    <span className="col-span-2 text-right font-mono-label tabular-nums text-[#141413]">
+                      {v === null ? "n/a" : `${v >= 0 ? "+" : "-"}${formatCompact(Math.abs(v))}`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {connections.bingConnected && (
+              <div className="mt-3 pt-2.5 border-t border-[#F1EDE4] flex items-center justify-between text-[12px] text-[#5C5B55]">
+                <span>Bing (separate engine)</span>
+                <span className="font-mono-label tabular-nums text-[#141413]">
+                  {formatCompact(fourTool.bing.metrics.clicks)} clicks
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="mt-3 pt-2 border-t border-[#F1EDE4]">
+            <Link
+              href={
+                overview.openAlerts[0]
+                  ? `/alerts/${overview.openAlerts[0].id}`
+                  : `/sites/${siteId}/insights`
+              }
+              className="font-mono-label text-[11px] text-[#3B6FD8] hover:underline"
+            >
+              Open diagnosis →
+            </Link>
+          </div>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Search to conversion"
+            source="combined"
+            rightSlot={
+              <span className="px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E7E3DA] font-mono-label text-[10px] text-[#5C5B55]">
+                Vyuh-only
+              </span>
+            }
+            footerText="GSC + GA4 organic only"
+            href={`/sites/${siteId}/ga4`}
+          >
+            <V4Funnel
+              steps={[
+                { label: "Impressions", value: overview.current.impressions, color: "#3B6FD8" },
+                { label: "Clicks", value: overview.current.clicks, color: "#7FA3EE" },
+                { label: "Org. sessions", value: orgSessions, color: "#E07B2C" },
+                { label: "Engaged", value: engagedSessions, color: "#C98A12" },
+                { label: keyEventLabel, value: fourTool.ga4.metrics.keyEvents, color: "#141413" },
+              ]}
+            />
+          </V4Card>
+        </div>
+      </div>
+
+      {/* ROW 4 (4 + 4 + 4): Traffic mix + Engine share + Page groups at a glance (Vyuh-only) */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Traffic mix"
+            source="ga4"
+            footerText="GA4 channels"
+            href={`/sites/${siteId}/ga4`}
+          >
+            <V4Donut
+              segments={trafficSlices}
+              centerLabel={formatCompact(fourTool.ga4.metrics.totalSessions)}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Engine share"
+            source="bing"
+            footerText="Google vs Bing vs AI visits"
+            href={`/sites/${siteId}/bing`}
+          >
+            <div className="space-y-4 py-2">
+              <V4SplitBar
+                segments={[
+                  { label: "Google", value: overview.current.clicks, color: "#3B6FD8" },
+                  { label: "Bing", value: fourTool.bing.metrics.clicks, color: "#128C84" },
+                  { label: "AI", value: aiVisitorsTotal, color: "#7357E8" },
+                ]}
+              />
+              <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] font-mono-label text-[#5C5B55]">
+                <div>Google: {formatCompact(overview.current.clicks)}</div>
+                <div>Bing: {formatCompact(fourTool.bing.metrics.clicks)}</div>
+                <div>AI: {formatCompact(aiVisitorsTotal)}</div>
+              </div>
+            </div>
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Page groups at a glance"
+            source="combined"
+            rightSlot={
+              <span className="px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E7E3DA] font-mono-label text-[10px] text-[#5C5B55]">
+                Vyuh-only
+              </span>
+            }
+            footerText="GSC clicks × silos"
+            href={`/sites/${siteId}/gsc`}
+          >
+            <V4RankedBars
+              barColor="#3B6FD8"
+              rows={topics.slice(0, 5).map((t) => ({
+                label: t.label,
+                value: t.clicks,
+                displayValue: `${formatCompact(t.clicks)} (${t.deltaPct !== null ? `${t.deltaPct >= 0 ? "+" : ""}${t.deltaPct.toFixed(0)}%` : "—"})`,
+              }))}
+            />
+          </V4Card>
+        </div>
+      </div>
+
+      {/* ROW 5 (3 × 4): Top 3 Plays (Vyuh-only) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        {[
+          {
+            badge: "SEO · GROW",
+            badgeCls: "bg-[#E4F3EA] text-[#17683F]",
+            item: topGrow,
+            fallbackTitle: "Explore striking-distance queries",
+            fallbackHref: `/sites/${siteId}/keywords`,
+          },
+          {
+            badge: "TECH · PROTECT",
+            badgeCls: "bg-[#FBE8E3] text-[#A3301B]",
+            item: topProtect,
+            fallbackTitle: "Check pages losing clicks",
+            fallbackHref: `/sites/${siteId}/gsc`,
+          },
+          {
+            badge: "AEO · AI-FIRST",
+            badgeCls: "bg-[#EDE9FE] text-[#5B21B6]",
+            item: topAi,
+            fallbackTitle: "Inspect AI crawler & referral traffic",
+            fallbackHref: `/sites/${siteId}/ai`,
+          },
+        ].map((card) => (
+          <Link
+            key={card.badge}
+            href={card.item?.href ?? card.fallbackHref}
+            className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[20px] p-4 flex flex-col justify-between transition-colors"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-block font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full ${card.badgeCls}`}
+                >
+                  {card.badge}
+                </span>
+                <span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>
+              </div>
+              <h3 className="mt-2.5 text-[14px] font-semibold text-[#141413]">
+                {card.item?.title ?? card.fallbackTitle}
+              </h3>
+            </div>
+            <div className="mt-3">
+              <div className="font-doto text-[26px] font-black leading-none text-[#141413]">
+                {card.item ? formatCompact(card.item.metricValue) : "—"}
+              </div>
+              <div className="mt-1.5 font-mono-label text-[11px] text-[#6B6A64]">
+                {card.item ? `${card.item.metricLabel} · ${card.item.effort}` : "Open tab →"}
+              </div>
+            </div>
+          </Link>
+        ))}
+      </div>
+
+      {/* ROW 6 (6 + 6): Bot access heatmap + AI at a glance */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="Bot access"
+            source="cloudflare"
+            footerText="Green = 200 OK · Amber = partial errors · Red = blocked"
+            href={`/sites/${siteId}/crawlers`}
+          >
+            <V4Heatmap
+              rows={botMatrix.rows}
+              columns={botMatrix.columns}
+              cells={botMatrix.cells}
+            />
+          </V4Card>
+        </div>
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="AI at a glance"
+            source="ai"
+            footerText="GA4 AI referrals + Cloudflare bot reads + Bing AI"
+            href={`/sites/${siteId}/ai`}
+          >
+            <V4RankedBars
+              barColor="#7357E8"
+              rows={[
+                ...aiAssistants.slice(0, 4).map((a) => ({
+                  label: a.assistant,
+                  value: a.sessions,
+                  displayValue: `${formatCompact(a.sessions)} visits`,
+                })),
+                {
+                  label: "AI bot reads (Cloudflare)",
+                  value: aiBotReads,
+                  displayValue: `${formatCompact(aiBotReads)} hits`,
+                },
+                {
+                  label: "Bing AI / Copilot views",
+                  value: aiVis.funnel.totalAiViews,
+                  displayValue: `${formatCompact(aiVis.funnel.totalAiViews)} views`,
+                },
+              ]}
+            />
+          </V4Card>
+        </div>
+      </div>
+
+      {/* ROW 7 (6 + 6): Brand vs non-brand + Coming up (Vyuh-only) */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="Brand vs non-brand"
+            source="gsc"
+            footerText="Share of Google Search clicks"
+            href={`/sites/${siteId}/gsc`}
+          >
+            <V4SplitBar
+              segments={[
+                { label: "Brand", value: brandClicks, color: "#141413" },
+                { label: "Non-brand", value: nonBrandClicks, color: "#3B6FD8" },
+              ]}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-6">
+          <V4Card
+            title="Coming up"
+            source="combined"
+            rightSlot={
+              <span className="px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E7E3DA] font-mono-label text-[10px] text-[#5C5B55]">
+                Vyuh-only
+              </span>
+            }
+            footerText="Recent annotations & seasonal refresh window"
+            href={`/sites/${siteId}/settings`}
+          >
+            {overview.annotations.length > 0 ? (
+              <div className="space-y-2 text-[12px]">
+                {overview.annotations.slice(0, 3).map((an) => (
+                  <div key={an.id} className="flex items-center justify-between gap-2">
+                    <span className="text-[#141413] truncate">◆ {an.title}</span>
+                    <span className="font-mono-label text-[11px] text-[#6B6A64] shrink-0">
+                      {an.date}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[12px] text-[#6B6A64]">
+                Refresh high-impression seasonal pages 2 weeks before peak demand. Add release notes in Settings.
+              </div>
+            )}
+          </V4Card>
+        </div>
+      </div>
+
+      {/* ROW 8 (12): Bottom Health Strip */}
+      <Link
+        href="/data-checks"
+        className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-2xl px-4 py-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[12px] font-mono-label text-[#5C5B55] transition-colors"
+      >
+        <strong className="text-[#141413]">HEALTH {healthScore}</strong>
+        <span>● GSC {connections.gscConnected ? "Connected" : "Connect"}</span>
+        <span>● Tracking ratio {trackingRatio}×</span>
+        <span>● 5xx {connections.cfConnected ? `${botErrors} URLs` : "no data"}</span>
+        <span>
+          ● AI bot access{" "}
+          {connections.cfConnected ? `${formatCompact(aiBotReads)} hits` : "no data"}
+        </span>
+        <span className="ml-auto text-[#3B6FD8]">Data checks →</span>
+      </Link>
     </div>
   );
 }

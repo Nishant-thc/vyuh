@@ -98,11 +98,13 @@ export default async function ConnectSourcesPage({
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 flex items-center gap-2">
-          <Plug className="h-6 w-6 text-teal-600" />
-          Connect Sources &amp; Property Mapping
+        <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
+          SETUP · SOURCES &amp; ACCOUNTS
+        </div>
+        <h1 className="font-serif-display text-[34px] leading-tight text-[#141413]">
+          Sources
         </h1>
-        <p className="text-sm text-slate-500 mt-0.5">
+        <p className="text-[14px] text-[#5C5B55] mt-0.5">
           Connect your agency accounts below, then pick the exact property for each client in the table.
         </p>
       </div>

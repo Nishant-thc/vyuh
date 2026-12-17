@@ -465,7 +465,6 @@ export async function getFourToolSiteOverview(
     prisma.ga4LandingPageFact.findMany({
       where: {
         siteId,
-        date: { gte: win.currentStart, lte: win.currentEnd },
       },
       orderBy: { sessions: "desc" },
     }),
