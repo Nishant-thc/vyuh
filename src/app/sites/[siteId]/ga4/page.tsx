@@ -46,7 +46,9 @@ export default async function ClientAnalyticsPage({
   const isIndianClient = /\.in\b|nayara|mgmotor/i.test(
     `${data.site.hostname} ${data.site.client.name}`
   );
-  void isIndianClient;
+  const currencySymbol = isIndianClient ? "₹" : "$";
+  const revPerClick =
+    overview.current.clicks > 0 ? ga4.metrics.revenue / overview.current.clicks : 0;
   const engagedRate = (ga4.metrics.engagementRate * 100).toFixed(1);
   const signupRate =
     ga4.metrics.totalSessions > 0
@@ -81,8 +83,8 @@ export default async function ClientAnalyticsPage({
     <div className="space-y-4">
       <ClientTopBar {...topBar} />
 
-      {/* 5 KPI Tiles */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+      {/* 6 KPI Tiles */}
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
         <V4KpiTile
           label="Visitors"
           value={formatCompact(ga4.metrics.totalSessions)}
@@ -108,6 +110,13 @@ export default async function ClientAnalyticsPage({
         <V4KpiTile
           label="Conversion rate"
           value={`${signupRate}%`}
+          source="ga4"
+          href={`/sites/${siteId}/detail/where-visitors-come-from?days=${days}`}
+        />
+        <V4KpiTile
+          label="Revenue"
+          value={ga4.metrics.revenue > 0 ? `${currencySymbol}${formatCompact(ga4.metrics.revenue)}` : "—"}
+          deltaPct={ga4.deltas.revenuePct}
           source="ga4"
           href={`/sites/${siteId}/detail/where-visitors-come-from?days=${days}`}
         />
@@ -231,6 +240,72 @@ export default async function ClientAnalyticsPage({
                 0.7x and 1.3x.
               </p>
             </div>
+          </V4Card>
+        </div>
+      </div>
+
+      {/* Vyuh-only Analytics Row: Revenue per search click + Organic vs AI vs Paid + Tracking health */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Revenue per search click"
+            source="combined"
+            rightSlot={<span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>}
+            footerText="GA4 revenue ÷ GSC clicks"
+          >
+            <div className="py-2 space-y-2">
+              <div className="font-doto text-[30px] font-black leading-none text-[#141413]">
+                {ga4.metrics.revenue > 0 ? `${currencySymbol}${revPerClick.toFixed(2)}` : "—"}
+              </div>
+              <p className="text-[12px] text-[#5C5B55]">
+                {ga4.metrics.revenue > 0
+                  ? `${currencySymbol}${formatCompact(ga4.metrics.revenue)} total revenue across ${formatCompact(overview.current.clicks)} Google clicks.`
+                  : "Enable GA4 ecommerce revenue to compute value per organic click."}
+              </p>
+            </div>
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Organic vs AI vs Paid behaviour"
+            source="combined"
+            rightSlot={<span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>}
+            footerText="Conversion rate by acquisition group"
+          >
+            <V4RankedBars
+              barColor="#E07B2C"
+              rows={[
+                ...(ga4.channels.slice(0, 4).map((c) => ({
+                  label: c.name,
+                  value: c.sessions > 0 ? Math.round((c.keyEvents / c.sessions) * 1000) / 10 : 0,
+                  displayValue: `${c.sessions > 0 ? ((c.keyEvents / c.sessions) * 100).toFixed(1) : "0.0"}% conv (${formatCompact(c.sessions)})`,
+                }))),
+              ]}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card title="Tracking health" source="ga4" footerText="Automated GA4 checks">
+            <ul className="space-y-2 text-[12px]">
+              <li className="flex items-center justify-between">
+                <span>Key events firing</span>
+                <span className={ga4.metrics.keyEvents > 0 ? "text-[#17683F] font-semibold" : "text-[#A3301B] font-semibold"}>
+                  {ga4.metrics.keyEvents > 0 ? "OK" : "0 events"}
+                </span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>Search-to-session ratio</span>
+                <span className="font-mono-label text-[#141413]">{clickToSessionRatio}× (target 0.7–1.3×)</span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>404 landing pages</span>
+                <span className={ga4.notFoundPagesCount > 0 ? "text-[#92400E] font-semibold" : "text-[#17683F] font-semibold"}>
+                  {ga4.notFoundPagesCount} active
+                </span>
+              </li>
+            </ul>
           </V4Card>
         </div>
       </div>

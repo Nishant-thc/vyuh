@@ -69,7 +69,7 @@ export function SidebarNav({
   const initials = userEmail.slice(0, 2).toUpperCase();
 
   return (
-    <aside className="w-[216px] bg-[#141413] text-[#F5F3EE] flex flex-col shrink-0 min-h-screen sticky top-0 max-h-screen overflow-y-auto border-r border-[#2C2B28]">
+    <aside className="w-[194px] bg-[#141413] text-[#F5F3EE] flex flex-col shrink-0 min-h-screen sticky top-0 max-h-screen overflow-y-auto border-r border-[#2C2B28]">
       {/* Wordmark with V-shaped Dotted Vyuh Logo */}
       <div className="px-5 pt-5 pb-4 flex items-center justify-between">
         <Link href="/clients" className="flex items-center gap-2.5">

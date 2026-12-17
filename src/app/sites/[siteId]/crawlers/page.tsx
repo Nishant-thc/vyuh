@@ -199,6 +199,72 @@ export default async function ClientCrawlersPage({
           </V4Card>
         </div>
       </div>
+
+      {/* Vyuh-only Crawlers Row: Bots by purpose + robots.txt/llms.txt + Slow/Blocked URLs */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card title="Bots by purpose" source="cloudflare" footerText="Search index vs Live answer vs Training">
+            <V4RankedBars
+              barColor="#141413"
+              rows={[
+                {
+                  label: "Search index (Googlebot / Bingbot)",
+                  value: Array.from(botHits.entries())
+                    .filter(([k]) => /googlebot|bingbot/i.test(k))
+                    .reduce((s, [, v]) => s + v, 0),
+                },
+                {
+                  label: "Live answer (ChatGPT-User / Perplexity)",
+                  value: Array.from(botHits.entries())
+                    .filter(([k]) => /user|search|perplexity/i.test(k))
+                    .reduce((s, [, v]) => s + v, 0),
+                },
+                {
+                  label: "AI training (GPTBot / ClaudeBot)",
+                  value: Array.from(botHits.entries())
+                    .filter(([k]) => /gptbot|claudebot|anthropic/i.test(k))
+                    .reduce((s, [, v]) => s + v, 0),
+                },
+              ]}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card title="Crawl recency vs value" source="combined" rightSlot={<span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>} footerText="Cloudflare × GSC">
+            <V4RankedBars
+              barColor="#C98A12"
+              rows={cfUrlStats.slice(0, 5).map((u) => ({
+                label: u.url.replace(/^https?:\/\/[^/]+/, "") || "/",
+                value: u.requests,
+                displayValue: `${formatCompact(u.requests)} hits · HTTP ${u.statusCode}`,
+                highlight: u.statusCode >= 400,
+              }))}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card title="robots.txt & llms.txt" source="cloudflare" footerText="Bot access policy check">
+            <ul className="space-y-2 text-[12px]">
+              <li className="flex items-center justify-between">
+                <span>Googlebot / Bingbot</span>
+                <span className="text-[#17683F] font-semibold">Allowed</span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>OAI-SearchBot / PerplexityBot</span>
+                <span className={cf.metrics.aiBotRequests > 0 ? "text-[#17683F] font-semibold" : "text-[#92400E] font-semibold"}>
+                  {cf.metrics.aiBotRequests > 0 ? "Active" : "No fetches"}
+                </span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>4xx / 5xx error share</span>
+                <span className="font-mono-label text-[#141413]">{errorRatePct}%</span>
+              </li>
+            </ul>
+          </V4Card>
+        </div>
+      </div>
     </div>
   );
 }

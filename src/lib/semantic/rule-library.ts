@@ -300,5 +300,172 @@ export function evaluateSiteRuleLibrary(
     });
   }
 
+  // VYUH-ONLY 1: Google-ranked pages missing from Bing (ChatGPT search gap)
+  const bingPageSet = new Set(fourTool.bing.topPages.map((bp) => bp.pageUrl.replace(/\/+$/, "")));
+  const missingBingPages = pages.topPages.filter(
+    (p) => p.clicks > 0 && !bingPageSet.has(p.pageUrl.replace(/\/+$/, ""))
+  );
+  if (connections.bingConnected && missingBingPages.length > 0) {
+    findings.push({
+      id: "V-GEO-01",
+      ruleId: "V-GEO-01",
+      lane: "AI-first",
+      title: `${missingBingPages.length} Google-ranked pages missing from Bing & ChatGPT search`,
+      metricValue: missingBingPages.length,
+      metricLabel: "pages absent from Bing",
+      effort: "Easy",
+      sureness: "Sure",
+      whyItMatters: `ChatGPT search and Copilot draw on Bing's index. ${missingBingPages.length} pages earning ${missingBingPages.reduce((s, p) => s + p.clicks, 0)} Google clicks are absent from Bing.`,
+      href: `/sites/${siteId}/bing`,
+      status: "OPEN",
+      verification: verifications.bing,
+    });
+  }
+
+  // VYUH-ONLY 2: AI Overview squeeze (Top-10 queries losing 25%+ clicks)
+  const aioSqueeze = keywords.rows.filter(
+    (q) => q.weightedPosition <= 10 && q.previousClicks >= 5 && q.clicks < q.previousClicks * 0.75
+  );
+  if (aioSqueeze.length > 0) {
+    const lost = aioSqueeze.reduce((s, q) => s + (q.previousClicks - q.clicks), 0);
+    findings.push({
+      id: "V-AEO-01",
+      ruleId: "V-AEO-01",
+      lane: "AI-first",
+      title: `${aioSqueeze.length} top-10 queries held rank but lost 25%+ clicks`,
+      metricValue: lost,
+      metricLabel: "clicks lost to SERP / AI Overviews",
+      effort: "Medium",
+      sureness: "Likely",
+      whyItMatters: `Rankings stayed in the top 10 while clicks fell by ${lost}. Add a 40–60 word answer-first summary and FAQ schema.`,
+      href: `/sites/${siteId}/ai`,
+      status: "OPEN",
+      verification: verifications.gsc,
+    });
+  }
+
+  // VYUH-ONLY 3: GA4 404 landing pages receiving active sessions
+  if (fourTool.ga4.notFoundPagesCount > 0) {
+    findings.push({
+      id: "V-TECH-01",
+      ruleId: "V-TECH-01",
+      lane: "Protect",
+      title: `${fourTool.ga4.notFoundPagesCount} broken 404 landing pages still receiving visitors`,
+      metricValue: fourTool.ga4.notFoundPagesCount,
+      metricLabel: "active 404 URLs in GA4",
+      effort: "Easy",
+      sureness: "Sure",
+      whyItMatters: `Visitors are landing on ${fourTool.ga4.notFoundPagesCount} 404 URLs instead of live pages. Add 301 redirects to recover lost traffic.`,
+      href: `/sites/${siteId}/ga4`,
+      status: "OPEN",
+      verification: verifications.ga4,
+    });
+  }
+
+  // VYUH-ONLY 4: Question-style & 5+ word queries ready for answer-first AEO
+  const questionQueries = keywords.rows.filter(
+    (q) => q.query.split(/\s+/).length >= 5 || /^(what|how|why|when|where|who|which)\b/i.test(q.query)
+  );
+  if (questionQueries.length >= 3) {
+    const qImpr = questionQueries.reduce((s, q) => s + q.impressions, 0);
+    findings.push({
+      id: "V-AEO-02",
+      ruleId: "V-AEO-02",
+      lane: "Grow",
+      title: `${questionQueries.length} question-style searches (${qImpr.toLocaleString("en-US")} impressions)`,
+      metricValue: questionQueries.length,
+      metricLabel: "question queries in GSC",
+      effort: "Easy",
+      sureness: "Sure",
+      whyItMatters: `Users are asking ${questionQueries.length} conversational questions (${qImpr.toLocaleString("en-US")} impressions). Feed these into your Prompt Library and add direct answers.`,
+      href: `/sites/${siteId}/keywords`,
+      status: "OPEN",
+      verification: verifications.gsc,
+    });
+  }
+
+  // VYUH-ONLY 5: Local & "near me" demand opportunities
+  const localQueries = keywords.rows.filter((q) =>
+    /\b(near me|city|delhi|mumbai|bangalore|chennai|pune|hyderabad|india|store|dealer|branch)\b/i.test(q.query)
+  );
+  if (localQueries.length >= 2) {
+    const locImpr = localQueries.reduce((s, q) => s + q.impressions, 0);
+    findings.push({
+      id: "V-SEO-01",
+      ruleId: "V-SEO-01",
+      lane: "Grow",
+      title: `${localQueries.length} local & "near me" searches (${locImpr.toLocaleString("en-US")} impressions)`,
+      metricValue: localQueries.length,
+      metricLabel: "local queries",
+      effort: "Medium",
+      sureness: "Sure",
+      whyItMatters: `Local intent queries generated ${locImpr.toLocaleString("en-US")} impressions. Ensure each city/location has a dedicated, indexed landing page.`,
+      href: `/sites/${siteId}/gsc`,
+      status: "OPEN",
+      verification: verifications.gsc,
+    });
+  }
+
+  // VYUH-ONLY 6: Declining page group (silo)
+  const worstSilo = [...bundle.topics]
+    .filter((t) => t.deltaPct !== null && t.deltaPct <= -10 && t.prevClicks >= 10)
+    .sort((a, b) => a.clicks - a.prevClicks - (b.clicks - b.prevClicks))[0];
+  if (worstSilo) {
+    findings.push({
+      id: "V-SEO-02",
+      ruleId: "V-SEO-02",
+      lane: "Protect",
+      title: `/${worstSilo.label.toLowerCase()} page group fell ${Math.abs(worstSilo.deltaPct ?? 0).toFixed(0)}%`,
+      metricValue: worstSilo.prevClicks - worstSilo.clicks,
+      metricLabel: "clicks lost in silo",
+      effort: "Medium",
+      sureness: "Sure",
+      whyItMatters: `The /${worstSilo.label.toLowerCase()} section dropped from ${worstSilo.prevClicks} to ${worstSilo.clicks} clicks across ${worstSilo.pageCount} pages.`,
+      href: `/sites/${siteId}/gsc`,
+      status: "OPEN",
+      verification: verifications.gsc,
+    });
+  }
+
+  // VYUH-ONLY 7: Commercial / Buy intent value share
+  const totalIntentClicks = Object.values(bundle.intentCounts).reduce((s, v) => s + v, 0);
+  const buyClicks = bundle.intentCounts.Buy ?? 0;
+  if (totalIntentClicks > 0 && buyClicks > 0) {
+    const buyPct = Math.round((buyClicks / totalIntentClicks) * 100);
+    findings.push({
+      id: "V-CRO-01",
+      ruleId: "V-CRO-01",
+      lane: "Grow",
+      title: `Buy-intent searches drive ${buyPct}% of tagged clicks`,
+      metricValue: buyClicks,
+      metricLabel: "transactional clicks",
+      effort: "Easy",
+      sureness: "Sure",
+      whyItMatters: `${buyClicks.toLocaleString("en-US")} clicks come from high-intent commercial/transactional searches — prioritise CRO on their landing pages.`,
+      href: `/sites/${siteId}/ga4`,
+      status: "OPEN",
+      verification: verifications.ga4,
+    });
+  }
+
+  // VYUH-ONLY 8: AI Read-to-Visit Yield
+  if (aiReads > 0) {
+    const yieldPer1k = Number(((aiVisitorsTotal / aiReads) * 1000).toFixed(1));
+    findings.push({
+      id: "V-GEO-02",
+      ruleId: "V-GEO-02",
+      lane: "AI-first",
+      title: `AI assistants send ${yieldPer1k} visits per 1,000 bot reads`,
+      metricValue: Math.round(yieldPer1k),
+      metricLabel: "visits per 1K AI reads",
+      effort: "Medium",
+      sureness: "Sure",
+      whyItMatters: `Cloudflare recorded ${aiReads.toLocaleString("en-US")} AI bot reads and GA4 recorded ${aiVisitorsTotal.toLocaleString("en-US")} AI referral visits.`,
+      href: `/sites/${siteId}/ai`,
+      status: "OPEN",
+      verification: verifications.cloudflare,
+    });
+  }
+
   return findings;
 }

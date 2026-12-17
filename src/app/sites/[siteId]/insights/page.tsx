@@ -81,20 +81,59 @@ export default async function SiteInsightsPage({
   });
 
   const items: V4OpportunityItem[] = [...ruleFindings, ...oppItems];
+  const aiReads = bundle.fourTool.cloudflare.metrics.aiBotRequests;
+  const aiYield = aiReads > 0 ? ((bundle.aiVisitorsTotal / aiReads) * 1000).toFixed(1) : "0.0";
+  const orgSess =
+    bundle.fourTool.ga4.metrics.organicSessions || bundle.fourTool.ga4.metrics.totalSessions;
+  const trackingRatio =
+    bundle.overview.current.clicks > 0
+      ? (orgSess / bundle.overview.current.clicks).toFixed(2)
+      : "—";
 
   return (
     <div className="space-y-4">
       <ClientTopBar {...bundle.topBar} />
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-4">
         <div>
           <h2 className="font-serif-display text-[26px] text-[#141413]">
-            Ranked actions
+            Ranked actions &amp; Vyuh-only insights
           </h2>
           <p className="text-[13px] text-[#5C5B55]">
-            {items.length} verified findings from the VYUH v2 Rule Library (R01–R13) &amp; Opportunity Engine, gated by E33.
+            {items.length} cross-source findings across Search, Analytics, Bing, and Cloudflare.
           </p>
         </div>
       </div>
+
+      {/* Vyuh-only Cross-Source Metrics Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {[
+          { label: "SEO / AEO / GEO", value: `${bundle.visibilityScores.seo} / ${bundle.visibilityScores.aeo} / ${bundle.visibilityScores.geo}`, sub: "Vyuh composite / 100" },
+          { label: "AI read-to-visit yield", value: `${aiYield}`, sub: "visits per 1K AI reads" },
+          { label: "Tracking ratio", value: `${trackingRatio}×`, sub: "target 0.7–1.3×" },
+          { label: "404s with traffic", value: String(bundle.fourTool.ga4.notFoundPagesCount), sub: "active GA4 404 URLs" },
+          { label: "Page silos", value: String(bundle.topics.length), sub: "grouped URL clusters" },
+          { label: "Findings ready", value: String(items.length), sub: "deduplicated actions" },
+        ].map((m) => (
+          <div
+            key={m.label}
+            className="bg-white border border-[#E7E3DA] rounded-[18px] p-3 flex flex-col justify-between"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="font-mono-label text-[10px] uppercase text-[#6B6A64] truncate">
+                {m.label}
+              </span>
+              <span className="font-mono-label text-[9px] text-[#7357E8] shrink-0">Vyuh</span>
+            </div>
+            <div className="mt-1.5 font-doto text-[20px] font-black leading-none text-[#141413]">
+              {m.value}
+            </div>
+            <div className="mt-1.5 font-mono-label text-[10px] text-[#6B6A64] truncate">
+              {m.sub}
+            </div>
+          </div>
+        ))}
+      </div>
+
       <V4InsightsBoard siteId={siteId} items={items} />
     </div>
   );

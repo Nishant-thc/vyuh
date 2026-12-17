@@ -320,16 +320,105 @@ export default async function ClientAiPage({
           </p>
         </div>
 
-        <div className="bg-white border border-[#E7E3DA] rounded-[22px] p-4">
+        <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4">
           <span className="font-mono-label text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E]">
             AIO
           </span>
-          <div className="mt-2 font-doto text-[28px] font-black text-[#141413]">
+          <div className="mt-2 font-doto text-[26px] font-black text-[#141413]">
             {aioSqueezeCount}
           </div>
           <p className="mt-1 text-[12px] text-[#5C5B55]">
             top-10 queries kept rank but lost 25%+ clicks.
           </p>
+        </div>
+      </div>
+
+      {/* AI Crawl ↔ Page ↔ Referral: Relationship Module (Pages 13–15) */}
+      <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full bg-[#EDE9FE] text-[#5B21B6] font-mono-label text-[10px] font-semibold">
+                Vyuh-only
+              </span>
+              <h2 className="text-[15px] font-semibold text-[#141413]">
+                AI crawl ↔ page ↔ referral: Assistant pairing &amp; yield
+              </h2>
+            </div>
+            <p className="text-[12px] text-[#5C5B55] mt-0.5">
+              Pairs Cloudflare bot reads with GA4 AI referral sessions by assistant. Live-answer reads carry the strongest signal; Google-Extended is a robots.txt rule, not a bot.
+            </p>
+          </div>
+          <span className="font-mono-label text-[11px] text-[#6B6A64]">
+            Overall yield:{" "}
+            {aiBotReads > 0 ? ((aiVisitorsTotal / aiBotReads) * 1000).toFixed(1) : "0.0"} visits / 1K reads
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-[12px]">
+            <thead className="bg-[#FAF9F5] border-b border-[#E7E3DA] font-mono-label text-[10px] uppercase text-[#6B6A64]">
+              <tr>
+                <th className="py-2 px-3 text-left">Assistant (GA4 referrer)</th>
+                <th className="py-2 px-3 text-left">Paired Bots (Cloudflare)</th>
+                <th className="py-2 px-3 text-left">Read type</th>
+                <th className="py-2 px-3 text-right">GA4 visits</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1EDE4]">
+              {[
+                {
+                  name: "ChatGPT (chatgpt.com)",
+                  bots: "ChatGPT-User, OAI-SearchBot, GPTBot",
+                  type: "Live answer, search index, training",
+                  visits: aiAssistants
+                    .filter((a) => /chatgpt|openai/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Perplexity (perplexity.ai)",
+                  bots: "Perplexity-User, PerplexityBot",
+                  type: "Live answer, search index",
+                  visits: aiAssistants
+                    .filter((a) => /perplexity/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Claude (claude.ai)",
+                  bots: "Claude-User, Claude-SearchBot, ClaudeBot",
+                  type: "Live answer, search index, training",
+                  visits: aiAssistants
+                    .filter((a) => /claude|anthropic/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Copilot (copilot.microsoft.com, bing.com)",
+                  bots: "Bingbot",
+                  type: "Search index",
+                  visits: aiAssistants
+                    .filter((a) => /copilot|bing/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+                {
+                  name: "Gemini / AI Overviews (gemini.google.com)",
+                  bots: "Googlebot (Google-Extended is a robots rule)",
+                  type: "Search index",
+                  visits: aiAssistants
+                    .filter((a) => /gemini/i.test(a.assistant))
+                    .reduce((s, a) => s + a.sessions, 0),
+                },
+              ].map((row) => (
+                <tr key={row.name} className="hover:bg-[#FAF9F5]">
+                  <td className="py-2 px-3 font-medium text-[#141413]">{row.name}</td>
+                  <td className="py-2 px-3 font-mono-label text-[11px] text-[#5C5B55]">{row.bots}</td>
+                  <td className="py-2 px-3 text-[#5C5B55]">{row.type}</td>
+                  <td className="py-2 px-3 text-right font-mono-label font-semibold text-[#7357E8] tabular-nums">
+                    {formatCompact(row.visits)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

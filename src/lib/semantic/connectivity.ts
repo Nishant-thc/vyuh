@@ -82,35 +82,46 @@ export async function getConnectivityStatus(
       orderBy: { hostname: "asc" },
     });
 
-    clientSites = sites.map((s) => ({
-      siteId: s.id,
-      clientId: s.clientId,
-      clientName: s.client.name,
-      hostname: s.hostname,
-      syncStatus: s.syncStatus,
-      lastSyncAt: s.lastSyncAt ? s.lastSyncAt.toISOString() : null,
-      isDemo: s.client.isDemo,
-      sources: {
-        gsc: s.gscProperty
-          ? s.client.isDemo
-            ? "demo_mode"
-            : s.syncStatus === "HEALTHY"
-              ? "connected"
-              : "degraded"
-          : "unconfigured",
-        ga4: s.ga4Property
-          ? s.client.isDemo
-            ? "demo_mode"
-            : "connected"
-          : "unconfigured",
-        bing: s.bingProperty
-          ? s.client.isDemo
-            ? "demo_mode"
-            : "connected"
-          : "unconfigured",
-        logs: s.logServerType ? "connected" : "unconfigured",
-      },
-    }));
+    const staleCutoffMs = 48 * 60 * 60 * 1000;
+    clientSites = sites.map((s) => {
+      const isFresh =
+        s.client.isDemo ||
+        (Boolean(s.lastSyncAt) && Date.now() - s.lastSyncAt!.getTime() <= staleCutoffMs);
+      const effectiveSyncStatus = isFresh ? s.syncStatus : "DEGRADED";
+      return {
+        siteId: s.id,
+        clientId: s.clientId,
+        clientName: s.client.name,
+        hostname: s.hostname,
+        syncStatus: effectiveSyncStatus,
+        lastSyncAt: s.lastSyncAt ? s.lastSyncAt.toISOString() : null,
+        isDemo: s.client.isDemo,
+        sources: {
+          gsc: s.gscProperty
+            ? s.client.isDemo
+              ? "demo_mode"
+              : effectiveSyncStatus === "HEALTHY"
+                ? "connected"
+                : "degraded"
+            : "unconfigured",
+          ga4: s.ga4Property
+            ? s.client.isDemo
+              ? "demo_mode"
+              : isFresh
+                ? "connected"
+                : "degraded"
+            : "unconfigured",
+          bing: s.bingProperty
+            ? s.client.isDemo
+              ? "demo_mode"
+              : isFresh
+                ? "connected"
+                : "degraded"
+            : "unconfigured",
+          logs: s.logServerType ? (isFresh ? "connected" : "degraded") : "unconfigured",
+        },
+      };
+    });
   } catch {
     sitesLoadFailed = true;
   }

@@ -480,19 +480,33 @@ export function TrackedGroupsManager({
                 )}
               </div>
 
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-3 text-[11px] text-slate-500">
                   <span className="inline-flex items-center gap-1 font-medium text-teal-700">
                     <Zap className="h-3.5 w-3.5" /> {g.quickWinsCount} quick wins
                   </span>
                   {g.launchDate && <span>Launch: {g.launchDate}</span>}
                 </div>
-                <Link
-                  href={`/sites/${siteId}/groups/${g.id}`}
-                  className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-800"
-                >
-                  Open Silo <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/sites/${siteId}/reports?groupId=${g.id}&preset=wow`}
+                    className="px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    WoW Sheet
+                  </Link>
+                  <Link
+                    href={`/sites/${siteId}/reports?groupId=${g.id}&preset=mom`}
+                    className="px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    MoM Sheet
+                  </Link>
+                  <Link
+                    href={`/sites/${siteId}/groups/${g.id}`}
+                    className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-800"
+                  >
+                    Open Silo <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
               </div>
             </div>
           ))}

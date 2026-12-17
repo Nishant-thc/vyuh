@@ -26,9 +26,12 @@ export default async function ClientSearchPage({
     connections,
     overview,
     keywords,
+    pages,
     fourTool,
     rankBuckets,
     countryBreakdown,
+    deviceBreakdown,
+    topics,
   } = data;
 
   if (!connections.gscConnected) {
@@ -100,12 +103,19 @@ export default async function ClientSearchPage({
     };
   });
 
+  const questionsCount = queryItems.filter(
+    (q) => q.query.split(/\s+/).length >= 5 || /^(what|how|why|when|where|who|which)\b/i.test(q.query)
+  ).length;
+  const questionsSharePct =
+    queryItems.length > 0 ? Math.round((questionsCount / queryItems.length) * 100) : 0;
+
   const kpis = [
     { label: "Clicks", value: formatCompact(overview.current.clicks), sub: overview.provenance.dateRange },
+    { label: "Non-brand clicks", value: formatCompact(nonBrandClicks), sub: `${100 - brandSharePct}% of visible` },
     { label: "Impressions", value: formatCompact(overview.current.impressions), sub: `${keywords.rows.length} queries` },
     { label: "CTR", value: `${(overview.current.ctr * 100).toFixed(2)}%`, sub: "weighted" },
     { label: "Avg position", value: overview.current.weightedPosition.toFixed(1), sub: `Top 3: ${rankBuckets.top3}` },
-    { label: "Brand share", value: `${brandSharePct}%`, sub: "of visible clicks" },
+    { label: "Questions share", value: `${questionsSharePct}%`, sub: `${questionsCount} long/question` },
     { label: "Hidden queries", value: `${hiddenPct}%`, sub: "anonymised by Google" },
     { label: "Striking distance", value: String(rankBuckets.p4_10), sub: "queries in pos 4–10" },
   ];
@@ -114,17 +124,17 @@ export default async function ClientSearchPage({
     <div className="space-y-4">
       <ClientTopBar {...topBar} />
 
-      {/* 7 KPI Tiles (Page 5) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+      {/* 8 KPI Tiles */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
         {kpis.map((k) => (
           <div
             key={k.label}
-            className="bg-white border border-[#E7E3DA] rounded-[18px] p-3.5 flex flex-col justify-between"
+            className="bg-white border border-[#E7E3DA] rounded-[18px] p-3 flex flex-col justify-between"
           >
             <div className="font-mono-label text-[10px] uppercase tracking-[0.05em] text-[#6B6A64]">
               {k.label}
             </div>
-            <div className="mt-2 font-doto text-[24px] font-black leading-none text-[#141413]">
+            <div className="mt-2 font-doto text-[22px] font-black leading-none text-[#141413]">
               {k.value}
             </div>
             <div className="mt-2 text-[10px] font-mono-label text-[#6B6A64] truncate">
@@ -140,9 +150,22 @@ export default async function ClientSearchPage({
         dailySeries={overview.dailySeries.map((d) => ({
           date: d.date,
           primary: d.clicks,
+          impressions: d.impressions,
+          ctr: d.ctr,
+          position: d.weightedPosition,
           eventLabel: overview.annotations.find((a) => a.date === d.date)?.title,
         }))}
         queries={queryItems}
+        pages={pages.topPages.map((p) => ({
+          pageUrl: p.pageUrl,
+          clicks: p.clicks,
+          previousClicks: p.previousClicks,
+          impressions: p.impressions,
+          ctr: p.ctr,
+          position: p.weightedPosition,
+        }))}
+        pageGroups={topics}
+        deviceBreakdown={deviceBreakdown}
         countryBreakdown={countryBreakdown}
       />
     </div>

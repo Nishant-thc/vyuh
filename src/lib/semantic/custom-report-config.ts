@@ -3,6 +3,8 @@ export function parseCustomReportConfig(modulesJson: string): {
   cadence: "Weekly" | "Monthly";
   columns: Array<{ id: string; label: string; start: string; end: string }>;
   metricKeys: string[];
+  groupId: string | null;
+  groupName: string | null;
 } | null {
   try {
     const parsed = JSON.parse(modulesJson) as {
@@ -10,6 +12,8 @@ export function parseCustomReportConfig(modulesJson: string): {
       cadence?: "Weekly" | "Monthly";
       columns?: Array<{ id: string; label: string; start: string; end: string }>;
       metricKeys?: string[];
+      groupId?: string | null;
+      groupName?: string | null;
     };
     if (parsed.type !== "CUSTOM_SHEET") return null;
     return {
@@ -17,6 +21,8 @@ export function parseCustomReportConfig(modulesJson: string): {
       cadence: parsed.cadence === "Weekly" ? "Weekly" : "Monthly",
       columns: Array.isArray(parsed.columns) ? parsed.columns : [],
       metricKeys: Array.isArray(parsed.metricKeys) ? parsed.metricKeys : [],
+      groupId: parsed.groupId ?? null,
+      groupName: parsed.groupName ?? null,
     };
   } catch {
     return null;

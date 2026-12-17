@@ -90,7 +90,7 @@ export async function getV4ClientBundle(
       ? "amber"
       : "green";
 
-  const [classifications, deviceRows, countryRows, cfUrlStats] = await Promise.all([
+  const [classifications, deviceRows, countryRows, cfUrlStats, authorizedSites] = await Promise.all([
     prisma.queryClassification.findMany({
       where: { siteId },
       take: 500,
@@ -113,6 +113,12 @@ export async function getV4ClientBundle(
       where: { siteId },
       orderBy: { requests: "desc" },
       take: 100,
+    }),
+    prisma.site.findMany({
+      where: { clientId: { in: user.authorizedClientIds } },
+      select: { id: true, hostname: true, client: { select: { name: true } } },
+      orderBy: { client: { name: "asc" } },
+      take: 25,
     }),
   ]);
 
@@ -312,6 +318,38 @@ export async function getV4ClientBundle(
     })
   );
 
+  const lastSyncIso = site.lastSyncAt ? site.lastSyncAt.toISOString().slice(0, 10) : null;
+  const isStaleSync =
+    !site.lastSyncAt || Date.now() - new Date(site.lastSyncAt).getTime() > 48 * 3600_000;
+  const lateSyncSources = isStaleSync
+    ? sources.filter((s) => s.connected).map((s) => ({ label: s.label, lastSync: s.lastUpdate }))
+    : [];
+
+  const periodLine = `${win.currentStart} to ${win.currentEnd} vs ${win.previousStart} to ${win.previousEnd} · GSC final to ${overview.provenance.dateRange.split(" to ")[1] ?? win.currentEnd}${ga4Connected ? ` · GA4 to ${lastSyncIso ?? win.currentEnd}` : ""}${bingConnected ? ` · Bing to ${lastSyncIso ?? win.currentEnd}` : ""}${cfConnected ? ` · Cloudflare to ${lastSyncIso ?? win.currentEnd}` : ""}`;
+
+  // Composite Visibility Scores (SEO / AEO / GEO out of 100)
+  const top10Share =
+    keywords.rows.length > 0
+      ? keywords.rows.filter((q) => q.weightedPosition <= 10).length / keywords.rows.length
+      : 0;
+  const seoScore = Math.min(
+    100,
+    Math.max(15, Math.round(top10Share * 55 + (gscConnected ? 30 : 0) + (overview.current.ctr > 0.02 ? 15 : 8)))
+  );
+  const questionShare =
+    keywords.rows.length > 0
+      ? keywords.rows.filter((q) => /^(what|how|why|when|where|who|which)\b/i.test(q.query)).length /
+        keywords.rows.length
+      : 0;
+  const aeoScore = Math.min(
+    100,
+    Math.max(12, Math.round(questionShare * 45 + (aiVisitorsTotal > 0 ? 30 : 10) + (cfConnected ? 20 : 0)))
+  );
+  const geoScore = Math.min(
+    100,
+    Math.max(10, Math.round((bingConnected ? 35 : 5) + (fourTool.cloudflare.metrics.aiBotRequests > 0 ? 35 : 10) + (aiVisitorsTotal > 0 ? 25 : 5)))
+  );
+
   return {
     site,
     win,
@@ -325,7 +363,15 @@ export async function getV4ClientBundle(
       health,
       healthSummary: overview.provenance.provisionalDaysExcludedNote,
       days,
+      periodLine,
+      lateSyncSources,
+      authorizedClients: authorizedSites.map((s) => ({
+        siteId: s.id,
+        clientName: s.client.name,
+        hostname: s.hostname,
+      })),
     },
+    visibilityScores: { seo: seoScore, aeo: aeoScore, geo: geoScore },
     connections: {
       gscConnected,
       ga4Connected,

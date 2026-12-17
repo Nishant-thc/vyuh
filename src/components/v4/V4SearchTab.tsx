@@ -19,19 +19,46 @@ export interface V4SearchQueryItem {
   bingPosition?: number | null;
 }
 
+export interface V4SearchPageItem {
+  pageUrl: string;
+  clicks: number;
+  previousClicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
+}
+
 export function V4SearchTab({
   siteId,
   days,
   dailySeries,
   queries,
+  pages = [],
+  pageGroups = [],
+  deviceBreakdown = [],
   countryBreakdown,
 }: {
   siteId: string;
   days: number;
-  dailySeries: Array<{ date: string; primary: number; eventLabel?: string }>;
+  dailySeries: Array<{
+    date: string;
+    primary: number;
+    impressions?: number;
+    ctr?: number;
+    position?: number;
+    eventLabel?: string;
+  }>;
   queries: V4SearchQueryItem[];
+  pages?: V4SearchPageItem[];
+  pageGroups?: Array<{ label: string; clicks: number; prevClicks: number; deltaPct: number | null }>;
+  deviceBreakdown?: Array<{ device: string; clicks: number; impressions: number }>;
   countryBreakdown: Array<{ country: string; clicks: number; impressions: number }>;
 }) {
+  const [viewMode, setViewMode] = useState<"insights" | "performance">("insights");
+  const [perfMetric, setPerfMetric] = useState<"clicks" | "impressions" | "ctr" | "position">("clicks");
+  const [perfDim, setPerfDim] = useState<
+    "queries" | "pages" | "countries" | "devices" | "dates" | "silos" | "archetypes" | "intents"
+  >("queries");
   const [deviceFilter, setDeviceFilter] = useState("ALL");
   const [brandFilter, setBrandFilter] = useState<"ALL" | "BRAND" | "NON_BRAND">("ALL");
   const [archetypeFilter, setArchetypeFilter] = useState<string>("ALL");
@@ -128,11 +155,12 @@ export function V4SearchTab({
   }, [filteredQueries, queryChip]);
 
   // Funnel by intent
-  const intentStages = ["Awareness", "Consideration", "Evaluation", "Conversion"].map((stage) => {
+  const intentStages = (["Awareness", "Consideration", "Evaluation", "Decision", "Brand"] as const).map((stage) => {
     const matched = filteredQueries.filter((q) => {
-      if (stage === "Conversion") return q.intent === "Buy";
+      if (stage === "Brand") return q.isBranded;
+      if (stage === "Decision") return q.intent === "Buy";
       if (stage === "Evaluation") return q.intent === "Compare";
-      if (stage === "Consideration") return q.isBranded;
+      if (stage === "Consideration") return q.intent === "Learn" && q.query.split(/\s+/).length >= 4;
       return q.intent === "Learn" && !q.isBranded;
     });
     return {
@@ -144,8 +172,28 @@ export function V4SearchTab({
 
   return (
     <div className="space-y-4">
-      {/* Page 5 Filter Bar */}
-      <div className="bg-white border border-[#E7E3DA] rounded-[22px] px-4 py-2.5 flex flex-wrap items-center gap-2.5">
+      {/* Top View Toggle + Filter Bar */}
+      <div className="bg-white border border-[#E7E3DA] rounded-[20px] px-4 py-2.5 flex flex-wrap items-center gap-2.5">
+        <div className="inline-flex rounded-full bg-[#FAF9F5] border border-[#E7E3DA] p-0.5 mr-1">
+          <button
+            type="button"
+            onClick={() => setViewMode("insights")}
+            className={`px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer ${
+              viewMode === "insights" ? "bg-[#141413] text-white" : "text-[#5C5B55]"
+            }`}
+          >
+            Insights view
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("performance")}
+            className={`px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer ${
+              viewMode === "performance" ? "bg-[#141413] text-white" : "text-[#5C5B55]"
+            }`}
+          >
+            Performance view
+          </button>
+        </div>
         <span className="font-mono-label text-[10px] uppercase tracking-[0.08em] text-[#6B6A64]">
           Filters
         </span>
@@ -191,6 +239,209 @@ export function V4SearchTab({
         />
       </div>
 
+      {/* Performance View (GSC-like) */}
+      {viewMode === "performance" ? (
+        <div className="space-y-4">
+          <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: "clicks", label: "Clicks", color: "#3B6FD8" },
+                  { id: "impressions", label: "Impressions", color: "#7357E8" },
+                  { id: "ctr", label: "CTR %", color: "#128C84" },
+                  { id: "position", label: "Avg position", color: "#E07B2C" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPerfMetric(m.id)}
+                  className={`px-3 py-1.5 rounded-full text-[12px] font-medium border cursor-pointer flex items-center gap-1.5 ${
+                    perfMetric === m.id
+                      ? "bg-[#141413] text-white border-[#141413]"
+                      : "bg-[#FAF9F5] text-[#3D3C38] border-[#E7E3DA]"
+                  }`}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <V4TrendChart
+              series={dailySeries.map((d) => ({
+                date: d.date,
+                primary:
+                  perfMetric === "impressions"
+                    ? d.impressions ?? 0
+                    : perfMetric === "ctr"
+                      ? Number(((d.ctr ?? 0) * 100).toFixed(2))
+                      : perfMetric === "position"
+                        ? Number((d.position ?? 0).toFixed(1))
+                        : d.primary,
+                eventLabel: d.eventLabel,
+              }))}
+              primaryColor={
+                perfMetric === "impressions"
+                  ? "#7357E8"
+                  : perfMetric === "ctr"
+                    ? "#128C84"
+                    : perfMetric === "position"
+                      ? "#E07B2C"
+                      : "#3B6FD8"
+              }
+              primaryLabel={perfMetric.toUpperCase()}
+              height={175}
+            />
+          </div>
+
+          <div className="bg-white border border-[#E7E3DA] rounded-[20px] overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#E7E3DA] flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: "queries", label: "Queries" },
+                  { id: "pages", label: "Pages" },
+                  { id: "countries", label: "Countries" },
+                  { id: "devices", label: "Devices" },
+                  { id: "dates", label: "Dates" },
+                  { id: "silos", label: "Page groups (Vyuh)" },
+                  { id: "archetypes", label: "Archetypes (Vyuh)" },
+                  { id: "intents", label: "Intents (Vyuh)" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPerfDim(tab.id)}
+                  className={`px-3 py-1 rounded-full text-[12px] cursor-pointer ${
+                    perfDim === tab.id
+                      ? "bg-[#141413] text-white font-medium"
+                      : "bg-[#FAF9F5] border border-[#E7E3DA] text-[#5C5B55]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-[13px]">
+                <thead className="bg-[#FAF9F5] border-b border-[#E7E3DA] font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                  <tr>
+                    <th className="py-2 px-4 text-left">Item</th>
+                    <th className="py-2 px-3 text-right">Clicks</th>
+                    <th className="py-2 px-3 text-right">Impressions</th>
+                    <th className="py-2 px-3 text-right">CTR</th>
+                    <th className="py-2 px-3 text-right">Expected CTR</th>
+                    <th className="py-2 px-3 text-right">Position</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1EDE4]">
+                  {perfDim === "queries" &&
+                    filteredQueries.slice(0, 25).map((q) => {
+                      const expCtr = q.position <= 3 ? 12 : q.position <= 10 ? 3.5 : 1.0;
+                      return (
+                        <tr key={q.query} className="hover:bg-[#FAF9F5]">
+                          <td className="py-2 px-4 font-medium text-[#141413]">{q.query}</td>
+                          <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(q.clicks)}</td>
+                          <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(q.impressions)}</td>
+                          <td className="py-2 px-3 text-right font-mono-label tabular-nums">{(q.ctr * 100).toFixed(2)}%</td>
+                          <td className="py-2 px-3 text-right font-mono-label tabular-nums text-[#6B6A64]">{expCtr.toFixed(1)}%</td>
+                          <td className="py-2 px-3 text-right font-mono-label tabular-nums">{q.position.toFixed(1)}</td>
+                        </tr>
+                      );
+                    })}
+                  {perfDim === "pages" &&
+                    pages.slice(0, 25).map((p) => (
+                      <tr key={p.pageUrl} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413] max-w-[340px] truncate">{p.pageUrl}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(p.clicks)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(p.impressions)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{(p.ctr * 100).toFixed(2)}%</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{p.position.toFixed(1)}</td>
+                      </tr>
+                    ))}
+                  {perfDim === "countries" &&
+                    countryBreakdown.slice(0, 25).map((c) => (
+                      <tr key={c.country} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{c.country}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(c.clicks)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(c.impressions)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">
+                          {c.impressions > 0 ? ((c.clicks / c.impressions) * 100).toFixed(2) : "0.00"}%
+                        </td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                      </tr>
+                    ))}
+                  {perfDim === "devices" &&
+                    deviceBreakdown.map((d) => (
+                      <tr key={d.device} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{d.device}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(d.clicks)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(d.impressions)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">
+                          {d.impressions > 0 ? ((d.clicks / d.impressions) * 100).toFixed(2) : "0.00"}%
+                        </td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                      </tr>
+                    ))}
+                  {perfDim === "dates" &&
+                    dailySeries.slice(-28).reverse().map((d) => (
+                      <tr key={d.date} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{d.date}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(d.primary)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(d.impressions ?? 0)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{((d.ctr ?? 0) * 100).toFixed(2)}%</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{(d.position ?? 0).toFixed(1)}</td>
+                      </tr>
+                    ))}
+                  {perfDim === "silos" &&
+                    pageGroups.map((g) => (
+                      <tr key={g.label} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{g.label}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(g.clicks)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(g.prevClicks)} prev</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">
+                          {g.deltaPct !== null ? `${g.deltaPct >= 0 ? "+" : ""}${g.deltaPct.toFixed(1)}%` : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  {perfDim === "archetypes" &&
+                    archetypes.map((a) => (
+                      <tr key={a.name} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{a.name}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(a.clicks)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(a.impressions)}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">
+                          {a.impressions > 0 ? ((a.clicks / a.impressions) * 100).toFixed(2) : "0.00"}%
+                        </td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{a.avgPos.toFixed(1)}</td>
+                      </tr>
+                    ))}
+                  {perfDim === "intents" &&
+                    intentStages.map((st) => (
+                      <tr key={st.stage} className="hover:bg-[#FAF9F5]">
+                        <td className="py-2 px-4 font-medium text-[#141413]">{st.stage}</td>
+                        <td className="py-2 px-3 text-right font-mono-label tabular-nums">{formatCompact(st.clicks)}</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                        <td className="py-2 px-3 text-right text-[#6B6A64]">—</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Interactive Trend Chart */}
       <V4Card
         title="Clicks over time"
@@ -391,6 +642,8 @@ export function V4SearchTab({
                   <th className="py-2 px-4 text-left">Query</th>
                   <th className="py-2 px-3 text-left">Tag</th>
                   <th className="py-2 px-3 text-right">Clicks</th>
+                  <th className="py-2 px-3 text-right">Impressions</th>
+                  <th className="py-2 px-3 text-right">CTR</th>
                   <th className="py-2 px-3 text-right">Position</th>
                   <th className="py-2 px-3 text-right">Bing pos</th>
                 </tr>
@@ -413,6 +666,12 @@ export function V4SearchTab({
                     </td>
                     <td className="py-2 px-3 text-right font-mono-label tabular-nums font-semibold">
                       {formatCompact(q.clicks)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono-label tabular-nums text-[#5C5B55]">
+                      {formatCompact(q.impressions)}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono-label tabular-nums text-[#5C5B55]">
+                      {(q.ctr * 100).toFixed(2)}%
                     </td>
                     <td className="py-2 px-3 text-right font-mono-label tabular-nums">
                       {q.position.toFixed(1)}
@@ -446,6 +705,79 @@ export function V4SearchTab({
           </V4Card>
         </div>
       </div>
+
+      {/* Vyuh-only Insights Row: Pages losing clicks + Page groups performance + New vs lost queries */}
+      <div className="grid grid-cols-12 gap-3.5">
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Pages losing clicks"
+            source="combined"
+            rightSlot={<span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>}
+            footerText="Before → Now click drops"
+            href={`/sites/${siteId}/detail/pages-losing-clicks?days=${days}`}
+          >
+            <V4RankedBars
+              barColor="#D9442B"
+              rows={pages
+                .filter((p) => p.previousClicks > p.clicks)
+                .sort((a, b) => a.clicks - a.previousClicks - (b.clicks - b.previousClicks))
+                .slice(0, 5)
+                .map((p) => ({
+                  label: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+                  value: p.previousClicks - p.clicks,
+                  displayValue: `${formatCompact(p.previousClicks)} → ${formatCompact(p.clicks)}`,
+                  highlight: true,
+                }))}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card
+            title="Page groups performance"
+            source="combined"
+            rightSlot={<span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>}
+            footerText="GSC × silos"
+          >
+            <V4RankedBars
+              barColor="#3B6FD8"
+              rows={pageGroups.slice(0, 5).map((g) => ({
+                label: g.label,
+                value: g.clicks,
+                displayValue: `${formatCompact(g.clicks)} (${g.deltaPct !== null ? `${g.deltaPct >= 0 ? "+" : ""}${g.deltaPct.toFixed(0)}%` : "—"})`,
+              }))}
+            />
+          </V4Card>
+        </div>
+
+        <div className="col-span-12 lg:col-span-4">
+          <V4Card title="New & lost queries" source="gsc" footerText="Queries appearing vs dropping to 0">
+            <V4RankedBars
+              barColor="#128C84"
+              rows={[
+                {
+                  label: "New this period",
+                  value: filteredQueries.filter((q) => q.previousClicks === 0 && q.clicks > 0).length,
+                  displayValue: `${filteredQueries.filter((q) => q.previousClicks === 0 && q.clicks > 0).length} queries`,
+                },
+                {
+                  label: "Lost (fell to 0)",
+                  value: filteredQueries.filter((q) => q.previousClicks > 0 && q.clicks === 0).length,
+                  displayValue: `${filteredQueries.filter((q) => q.previousClicks > 0 && q.clicks === 0).length} queries`,
+                  highlight: true,
+                },
+                {
+                  label: "Long & question (5+ words)",
+                  value: filteredQueries.filter((q) => q.query.split(/\s+/).length >= 5).length,
+                  displayValue: `${filteredQueries.filter((q) => q.query.split(/\s+/).length >= 5).length} queries`,
+                },
+              ]}
+            />
+          </V4Card>
+        </div>
+      </div>
+        </>
+      )}
     </div>
   );
 }

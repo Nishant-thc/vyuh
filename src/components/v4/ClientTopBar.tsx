@@ -22,6 +22,9 @@ export interface ClientTopBarProps {
   health: "green" | "amber" | "red";
   healthSummary: string;
   days?: number;
+  periodLine?: string;
+  lateSyncSources?: Array<{ label: string; lastSync: string | null }>;
+  authorizedClients?: Array<{ siteId: string; clientName: string; hostname: string }>;
 }
 
 export function ClientTopBar({
@@ -34,6 +37,9 @@ export function ClientTopBar({
   health,
   healthSummary,
   days = 28,
+  periodLine,
+  lateSyncSources = [],
+  authorizedClients = [],
 }: ClientTopBarProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -87,9 +93,36 @@ export function ClientTopBar({
               {market ? `${market} · ` : ""}
               {hostname}
             </div>
-            <h1 className="font-serif-display text-[34px] leading-[1.05] text-[#141413] mt-0.5">
-              {clientName}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5 mt-0.5">
+              <h1 className="font-serif-display text-[32px] leading-[1.05] text-[#141413]">
+                {clientName}
+              </h1>
+              {authorizedClients.length > 1 && (
+                <select
+                  aria-label="Switch client"
+                  value={siteId}
+                  onChange={(e) => {
+                    const nextSiteId = e.target.value;
+                    if (!nextSiteId || nextSiteId === siteId) return;
+                    const suffix = pathname.replace(`/sites/${siteId}`, "");
+                    const qs = searchParams.toString();
+                    router.push(`/sites/${nextSiteId}${suffix}${qs ? `?${qs}` : ""}`);
+                  }}
+                  className="text-[12px] px-2.5 py-1 rounded-full bg-white border border-[#E7E3DA] text-[#3D3C38] hover:border-[#CFC9BC] cursor-pointer"
+                >
+                  {authorizedClients.map((c) => (
+                    <option key={c.siteId} value={c.siteId}>
+                      {c.clientName}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {periodLine && (
+              <div className="mt-1 font-mono-label text-[11px] text-[#5C5B55]">
+                {periodLine}
+              </div>
+            )}
           </div>
         </div>
 
@@ -165,13 +198,14 @@ export function ClientTopBar({
       </div>
 
       {/* Horizontal 10-tab navigation with #D97757 terracotta underline */}
-      <nav className="mt-4 border-b border-[#E7E3DA] flex items-center gap-5 overflow-x-auto">
+      <nav className="mt-3.5 border-b border-[#E7E3DA] flex items-center gap-5 overflow-x-auto">
         {tabs.map((tab) => {
           const active = isTabActive(tab.href, tab.exact);
+          const hrefWithDays = `${tab.href}${currentDays !== 28 ? `?days=${currentDays}` : ""}`;
           return (
             <Link
               key={tab.href}
-              href={tab.href}
+              href={hrefWithDays}
               className={`pb-2.5 text-[14px] whitespace-nowrap border-b-2 transition-colors ${
                 active
                   ? "border-[#D97757] text-[#141413] font-semibold"
@@ -183,6 +217,24 @@ export function ClientTopBar({
           );
         })}
       </nav>
+
+      {/* Full-width amber late-sync banner (>48h) */}
+      {lateSyncSources.length > 0 && (
+        <div className="mt-3 bg-[#FEF6E6] border border-[#E7D4A8] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#5C4818]">
+          <span>
+            <strong>Data sync behind (&gt;48h):</strong>{" "}
+            {lateSyncSources
+              .map((s) => `${s.label} (last: ${s.lastSync ?? "Never"})`)
+              .join(" · ")}
+          </span>
+          <Link
+            href="/connect"
+            className="px-3.5 py-1 rounded-full bg-[#141413] text-white text-[12px] font-medium hover:bg-[#2C2B28] shrink-0"
+          >
+            Resync
+          </Link>
+        </div>
+      )}
     </div>
   );
 }

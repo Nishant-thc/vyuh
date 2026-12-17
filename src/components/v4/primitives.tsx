@@ -108,7 +108,7 @@ export function V4Card({
 }) {
   const inner = (
     <div
-      className={`bg-white border border-[#E7E3DA] rounded-[22px] p-[18px] flex flex-col justify-between h-full transition-colors ${
+      className={`bg-white border border-[#E7E3DA] rounded-[20px] p-4 flex flex-col justify-between h-full transition-colors ${
         href ? "hover:border-[#CFC9BC] cursor-pointer group" : ""
       } ${className}`}
     >
@@ -169,7 +169,7 @@ export function V4TakeawaysCard({
 
   const card = (
     <div
-      className={`bg-[#141413] text-[#F5F3EE] rounded-[22px] p-[18px] flex flex-col justify-between h-full ${
+      className={`bg-[#141413] text-[#F5F3EE] rounded-[20px] p-4 flex flex-col justify-between h-full ${
         href ? "hover:bg-[#1E1E1C] cursor-pointer transition-colors" : ""
       }`}
     >

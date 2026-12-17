@@ -23,7 +23,17 @@ export const ALL_REPORT_METRICS = [
   { key: "cf_ai_reads", label: "Cloudflare · AI bot reads", lowerIsBetter: false },
   { key: "vyuh_open_alerts", label: "Vyuh · Open alerts", lowerIsBetter: true },
   { key: "vyuh_opportunities", label: "Vyuh · Verified opportunities", lowerIsBetter: false },
+  { key: "group_top10_queries", label: "Tracked Group · Queries in Top 10", lowerIsBetter: false },
+  { key: "group_member_count", label: "Tracked Group · Member count", lowerIsBetter: false },
 ] as const;
+
+export interface TrackedGroupReportOption {
+  id: string;
+  siteId: string;
+  name: string;
+  groupType: string;
+  itemCount: number;
+}
 
 export interface SavedCustomReportItem {
   id: string;
@@ -34,6 +44,8 @@ export interface SavedCustomReportItem {
   cadence: "Weekly" | "Monthly";
   columns: Array<{ id: string; label: string; start: string; end: string }>;
   metricKeys: string[];
+  groupId?: string | null;
+  groupName?: string | null;
   narrative: string;
 }
 
@@ -53,46 +65,125 @@ export function V4CustomReports({
   sites,
   initialSiteId,
   savedReports,
+  trackedGroups = [],
+  initialGroupId,
+  initialPreset,
 }: {
   sites: SiteOption[];
   initialSiteId?: string;
   savedReports: SavedCustomReportItem[];
+  trackedGroups?: TrackedGroupReportOption[];
+  initialGroupId?: string;
+  initialPreset?: "wow" | "mom";
 }) {
   const [reports, setReports] = useState<SavedCustomReportItem[]>(savedReports);
-  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(Boolean(initialGroupId || initialPreset));
 
   const [siteId, setSiteId] = useState(initialSiteId ?? sites[0]?.id ?? "");
-  const [title, setTitle] = useState("Monthly SEO & GEO Scorecard");
-  const [cadence, setCadence] = useState<"Weekly" | "Monthly">("Monthly");
-  const [columns, setColumns] = useState([
-    { id: "col-prev", label: "Previous", start: isoDaysAgo(59), end: isoDaysAgo(32) },
-    { id: "col-curr", label: "Current", start: isoDaysAgo(31), end: isoDaysAgo(4) },
-  ]);
-  const [metricKeys, setMetricKeys] = useState<string[]>([
-    "gsc_clicks",
-    "gsc_impressions",
-    "gsc_ctr",
-    "ga4_visitors",
-    "ga4_signups",
-    "cf_ai_reads",
-  ]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialGroupId ?? "");
+  const selectedGroup = trackedGroups.find((g) => g.id === selectedGroupId) ?? null;
+
+  const makeWowColumns = () => [
+    { id: "w1", label: "Week -3", start: isoDaysAgo(31), end: isoDaysAgo(25) },
+    { id: "w2", label: "Week -2", start: isoDaysAgo(24), end: isoDaysAgo(18) },
+    { id: "w3", label: "Week -1", start: isoDaysAgo(17), end: isoDaysAgo(11) },
+    { id: "w4", label: "Current Week", start: isoDaysAgo(10), end: isoDaysAgo(4) },
+  ];
+  const makeMomColumns = () => [
+    { id: "m1", label: "2 Months Ago", start: isoDaysAgo(87), end: isoDaysAgo(60) },
+    { id: "m2", label: "Last Month", start: isoDaysAgo(59), end: isoDaysAgo(32) },
+    { id: "m3", label: "Current Month", start: isoDaysAgo(31), end: isoDaysAgo(4) },
+  ];
+
+  const [title, setTitle] = useState(
+    selectedGroup
+      ? `${selectedGroup.name} · ${initialPreset === "wow" ? "Week-on-Week" : "Month-on-Month"} Report`
+      : initialPreset === "wow"
+        ? "Week-on-Week SEO Scorecard"
+        : "Month-on-Month SEO & GEO Scorecard"
+  );
+  const [cadence, setCadence] = useState<"Weekly" | "Monthly">(
+    initialPreset === "wow" ? "Weekly" : "Monthly"
+  );
+  const [columns, setColumns] = useState(
+    initialPreset === "wow" ? makeWowColumns() : makeMomColumns()
+  );
+  const [metricKeys, setMetricKeys] = useState<string[]>(
+    initialGroupId
+      ? [
+          "gsc_clicks",
+          "gsc_impressions",
+          "gsc_ctr",
+          "gsc_position",
+          "group_top10_queries",
+          "ga4_visitors",
+          "ga4_signups",
+        ]
+      : [
+          "gsc_clicks",
+          "gsc_impressions",
+          "gsc_ctr",
+          "ga4_visitors",
+          "ga4_signups",
+          "cf_ai_reads",
+        ]
+  );
   const [cellValues, setCellValues] = useState<Record<string, Record<string, number>>>({});
   const [loadingCols, setLoadingCols] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [editingReportId, setEditingReportId] = useState<string | null>(null);
 
-  // Live fetch values for each column whenever siteId or column dates change
+  const applyPreset = (mode: "wow" | "mom", groupIdOverride?: string) => {
+    const gid = groupIdOverride !== undefined ? groupIdOverride : selectedGroupId;
+    const grp = trackedGroups.find((g) => g.id === gid);
+    setCadence(mode === "wow" ? "Weekly" : "Monthly");
+    setColumns(mode === "wow" ? makeWowColumns() : makeMomColumns());
+    setTitle(
+      grp
+        ? `${grp.name} · ${mode === "wow" ? "Week-on-Week" : "Month-on-Month"}`
+        : mode === "wow"
+          ? "Week-on-Week SEO & GEO Scorecard"
+          : "Month-on-Month SEO & GEO Scorecard"
+    );
+    if (grp) {
+      setMetricKeys(
+        grp.groupType === "KEYWORD_GROUP"
+          ? [
+              "gsc_clicks",
+              "gsc_impressions",
+              "gsc_ctr",
+              "gsc_position",
+              "group_top10_queries",
+              "bing_clicks",
+            ]
+          : [
+              "gsc_clicks",
+              "gsc_impressions",
+              "gsc_ctr",
+              "ga4_visitors",
+              "ga4_signups",
+              "cf_ai_reads",
+            ]
+      );
+    }
+    setBuilderOpen(true);
+  };
+
+  // Live fetch values for each column whenever siteId, selectedGroupId, or column dates change
   useEffect(() => {
     if (!builderOpen || !siteId) return;
     let cancelled = false;
     for (const col of columns) {
       if (!col.start || !col.end) continue;
       setLoadingCols((p) => ({ ...p, [col.id]: true }));
-      fetch(
-        `/api/reports/custom?siteId=${encodeURIComponent(siteId)}&start=${encodeURIComponent(
-          col.start
-        )}&end=${encodeURIComponent(col.end)}`
-      )
+      const qs = new URLSearchParams({
+        siteId,
+        start: col.start,
+        end: col.end,
+      });
+      if (selectedGroupId) qs.set("groupId", selectedGroupId);
+      fetch(`/api/reports/custom?${qs.toString()}`)
         .then((r) => r.json())
         .then((json: { metrics?: Record<string, number> }) => {
           if (!cancelled && json.metrics) {
@@ -107,7 +198,7 @@ export function V4CustomReports({
     return () => {
       cancelled = true;
     };
-  }, [builderOpen, siteId, columns]);
+  }, [builderOpen, siteId, selectedGroupId, columns]);
 
   const isImproved = (metricKey: string, colIdx: number): boolean => {
     if (colIdx === 0) return false;
@@ -142,12 +233,14 @@ export function V4CustomReports({
     }
   }
 
-  const handleOpenSaved = (r: SavedCustomReportItem) => {
+  const handleOpenSaved = (r: SavedCustomReportItem, mode: "view" | "edit" = "view") => {
     setSiteId(r.siteId);
+    setSelectedGroupId(r.groupId ?? "");
     setTitle(r.title);
     setCadence(r.cadence);
     setColumns(r.columns);
     setMetricKeys(r.metricKeys);
+    setEditingReportId(mode === "edit" ? r.id : null);
     setBuilderOpen(true);
   };
 
@@ -172,35 +265,44 @@ export function V4CustomReports({
     if (!siteId) return;
     setSaving(true);
     try {
+      const isEdit = Boolean(editingReportId);
       const res = await fetch("/api/reports/custom", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          id: editingReportId ?? undefined,
           siteId,
           title,
           cadence,
           columns,
           metricKeys,
+          groupId: selectedGroupId || null,
+          groupName: selectedGroup?.name ?? null,
           quickWinsSummary: quickWins.join(" "),
         }),
       });
       const json = (await res.json()) as { id?: string; ok?: boolean };
       if (json.ok && json.id) {
         const site = sites.find((s) => s.id === siteId);
-        setReports((prev) => [
-          {
-            id: json.id!,
-            siteId,
-            clientName: site?.clientName ?? "Client",
-            title,
-            createdAt: new Date().toISOString().slice(0, 10),
-            cadence,
-            columns,
-            metricKeys,
-            narrative: quickWins.join(" "),
-          },
-          ...prev,
-        ]);
+        const savedItem: SavedCustomReportItem = {
+          id: json.id,
+          siteId,
+          clientName: site?.clientName ?? "Client",
+          title,
+          createdAt: new Date().toISOString().slice(0, 10),
+          cadence,
+          columns,
+          metricKeys,
+          groupId: selectedGroupId || null,
+          groupName: selectedGroup?.name ?? null,
+          narrative: quickWins.join(" "),
+        };
+        if (isEdit) {
+          setReports((prev) => prev.map((r) => (r.id === json.id ? savedItem : r)));
+          setEditingReportId(null);
+        } else {
+          setReports((prev) => [savedItem, ...prev]);
+        }
       }
     } finally {
       setSaving(false);
@@ -250,14 +352,30 @@ export function V4CustomReports({
             Reports
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => setBuilderOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141413] text-white text-[13px] font-medium hover:bg-[#2C2B28] cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          {builderOpen ? "Close builder" : "Create custom report"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => applyPreset("wow")}
+            className="px-3.5 py-2 rounded-full bg-white border border-[#E7E3DA] text-[#141413] text-[12px] font-medium hover:bg-[#FAF9F5] cursor-pointer"
+          >
+            Week-on-Week (4w)
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset("mom")}
+            className="px-3.5 py-2 rounded-full bg-white border border-[#E7E3DA] text-[#141413] text-[12px] font-medium hover:bg-[#FAF9F5] cursor-pointer"
+          >
+            Month-on-Month (3m)
+          </button>
+          <button
+            type="button"
+            onClick={() => setBuilderOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#141413] text-white text-[13px] font-medium hover:bg-[#2C2B28] cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            {builderOpen ? "Close builder" : "Create custom report"}
+          </button>
+        </div>
       </div>
 
       {/* Interactive Spreadsheet Builder */}
@@ -273,7 +391,10 @@ export function V4CustomReports({
               />
               <select
                 value={siteId}
-                onChange={(e) => setSiteId(e.target.value)}
+                onChange={(e) => {
+                  setSiteId(e.target.value);
+                  setSelectedGroupId("");
+                }}
                 className="text-[13px] px-3.5 py-1.5 rounded-full border border-[#E7E3DA] bg-[#FAF9F5]"
               >
                 {sites.map((s) => (
@@ -282,6 +403,27 @@ export function V4CustomReports({
                   </option>
                 ))}
               </select>
+              {trackedGroups.filter((g) => g.siteId === siteId).length > 0 && (
+                <select
+                  aria-label="Report scope (Site or Tracked Group)"
+                  value={selectedGroupId}
+                  onChange={(e) => {
+                    const gid = e.target.value;
+                    setSelectedGroupId(gid);
+                    if (gid) applyPreset(cadence === "Weekly" ? "wow" : "mom", gid);
+                  }}
+                  className="text-[13px] px-3.5 py-1.5 rounded-full border border-[#E7E3DA] bg-[#FAF9F5]"
+                >
+                  <option value="">Scope: Entire site</option>
+                  {trackedGroups
+                    .filter((g) => g.siteId === siteId)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        Tracked Group: {g.name} ({g.groupType === "KEYWORD_GROUP" ? "Queries" : "Pages"} · {g.itemCount})
+                      </option>
+                    ))}
+                </select>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -307,7 +449,7 @@ export function V4CustomReports({
                 onClick={handleSave}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#141413] text-white text-[12px] font-medium hover:bg-[#2C2B28] disabled:opacity-50 cursor-pointer"
               >
-                {saving ? "Saving..." : "Save report"}
+                {saving ? "Saving..." : editingReportId ? "Save changes" : "Save report"}
               </button>
             </div>
           </div>
@@ -474,25 +616,43 @@ export function V4CustomReports({
       {reports.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {reports.map((r) => (
-            <button
+            <div
               key={r.id}
-              type="button"
-              onClick={() => handleOpenSaved(r)}
-              className="text-left bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[22px] p-[18px] flex flex-col justify-between transition-colors cursor-pointer"
+              className="text-left bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[20px] p-4 flex flex-col justify-between transition-colors"
             >
               <div>
-                <div className="font-mono-label text-[11px] uppercase text-[#6B6A64] mb-1">
-                  {r.clientName} · {r.cadence}
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <span className="font-mono-label text-[11px] uppercase text-[#6B6A64]">
+                    {r.clientName} · {r.cadence}
+                  </span>
+                  {r.groupName && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FAF9F5] border border-[#E7E3DA] font-mono-label text-[10px] text-[#3D3C38]">
+                      Group: {r.groupName}
+                    </span>
+                  )}
                 </div>
                 <div className="text-[15px] font-semibold text-[#141413]">{r.title}</div>
-                <div className="mt-2 text-[12px] text-[#5C5B55]">
-                  {r.metricKeys.length} metrics · {r.columns.length} periods
+                <div className="mt-1.5 text-[12px] text-[#5C5B55]">
+                  {r.metricKeys.length} metrics · {r.columns.length} periods · auto-filled from APIs
                 </div>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#F1EDE4] font-mono-label text-[11px] text-[#3B6FD8]">
-                Open live spreadsheet →
+              <div className="mt-4 pt-2.5 border-t border-[#F1EDE4] flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOpenSaved(r, "view")}
+                  className="font-mono-label text-[11px] text-[#3B6FD8] hover:underline cursor-pointer"
+                >
+                  Open spreadsheet →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenSaved(r, "edit")}
+                  className="px-2.5 py-1 rounded-full border border-[#E7E3DA] bg-[#FAF9F5] text-[11px] font-medium text-[#141413] hover:bg-[#F5F3EE] cursor-pointer"
+                >
+                  Edit settings
+                </button>
               </div>
-            </button>
+            </div>
           ))}
         </div>
       )}

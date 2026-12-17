@@ -219,14 +219,17 @@ export function evaluateTwoSidedAlertReasoning(params: {
   // ---------- 1. VALID REASONING SIGNALS (Why the alert is valid) ----------
 
   if (isIndexingAlert) {
-    const notIndexed = params.technicalMeta?.notIndexed ?? Math.max(1, Math.round(Math.abs(delta)));
+    const notIndexed = params.technicalMeta?.notIndexed ?? 0;
     const mismatches = params.technicalMeta?.canonicalMismatches ?? 0;
-    const total = params.technicalMeta?.totalChecked ?? Math.max(1, notIndexed);
+    const total = params.technicalMeta?.totalChecked ?? notIndexed;
     validSignals.push({
       code: "VERIFIED_URL_INSPECTION_FAILURE",
       title: "Verified GSC URL Inspection failure",
-      detail: `${notIndexed} of ${total} inspected priority URL(s) returned a non-PASS indexation verdict${mismatches > 0 ? `, including ${mismatches} Google-selected vs declared canonical mismatch(es)` : ""}.`,
-      strength: "strong",
+      detail:
+        total > 0
+          ? `${notIndexed} of ${total} inspected priority URL(s) returned a non-PASS indexation verdict${mismatches > 0 ? `, including ${mismatches} Google-selected vs declared canonical mismatch(es)` : ""}.`
+          : "0 URL Inspection records available yet (no URL Inspection verdict failures logged).",
+      strength: total > 0 ? "strong" : "moderate",
     });
     if (mismatches > 0) {
       validSignals.push({
