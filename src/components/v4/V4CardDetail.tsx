@@ -54,6 +54,12 @@ export interface V4CardDetailProps {
   };
   nextSteps: Array<{ title: string; detail: string }>;
   verification?: E33VerificationResult;
+  changeBreakdown?: Array<{
+    dimension: string;
+    delta: number;
+    unit: string;
+    topDrivers: Array<{ name: string; before: number; now: number }>;
+  }>;
 }
 
 export function V4CardDetail({
@@ -70,6 +76,7 @@ export function V4CardDetail({
   sourceCheck,
   nextSteps,
   verification,
+  changeBreakdown,
 }: V4CardDetailProps) {
   const [search, setSearch] = useState("");
   const [segmentFilter, setSegmentFilter] = useState<string>("ALL");
@@ -302,6 +309,63 @@ export function V4CardDetail({
           </div>
         </div>
       </div>
+
+      {/* 3b: Where the changes are happening (Queries, Pages, Keyword silos, Channels, Platforms) */}
+      {changeBreakdown && changeBreakdown.length > 0 && (
+        <div className="bg-white border border-[#E7E3DA] rounded-[20px] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[14px] font-semibold text-[#141413]">
+              Where the changes are happening
+            </h2>
+            <span className="font-mono-label text-[10px] uppercase text-[#6B6A64]">
+              Queries · Pages · Silos · Channels · Platforms
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {changeBreakdown.map((dim) => (
+              <div
+                key={dim.dimension}
+                className="rounded-xl bg-[#FAF9F5] border border-[#E7E3DA] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                    {dim.dimension}
+                  </span>
+                  <span
+                    className={`font-mono-label text-[11px] font-semibold ${
+                      dim.delta >= 0 ? "text-[#17683F]" : "text-[#A3301B]"
+                    }`}
+                  >
+                    {dim.delta >= 0 ? `+${formatCompact(dim.delta)}` : `-${formatCompact(Math.abs(dim.delta))}`} {dim.unit}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {dim.topDrivers.slice(0, 3).map((d) => {
+                    const diff = d.now - d.before;
+                    return (
+                      <div key={d.name} className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="text-[#141413] truncate" title={d.name}>
+                          {d.name}
+                        </span>
+                        <span
+                          className={`font-mono-label shrink-0 tabular-nums ${
+                            diff >= 0 ? "text-[#17683F]" : "text-[#A3301B]"
+                          }`}
+                        >
+                          {diff >= 0 ? `+${formatCompact(diff)}` : `-${formatCompact(Math.abs(diff))}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {dim.topDrivers.length === 0 && (
+                    <div className="text-[11px] text-[#6B6A64]">No movement in window</div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 4: Main Chart */}
       <div className="bg-white border border-[#E7E3DA] rounded-[22px] p-[18px]">

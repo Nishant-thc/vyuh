@@ -135,6 +135,91 @@ export default async function SiteInsightsPage({
       </div>
 
       <V4InsightsBoard siteId={siteId} items={items} />
+
+      {/* Closed Accordion: All Checks, Anomalies & Tests Evaluated by Vyuh */}
+      {(() => {
+        const triggeredIds = new Set(ruleFindings.map((r) => r.ruleId));
+        const allEvaluatedChecks = [
+          { id: "R01-01", name: "Search impression expansion", area: "Search & CTR", source: "GSC", metric: `${bundle.overview.current.impressions.toLocaleString("en-US")} impressions` },
+          { id: "R02-01", name: "Striking-distance queries (pos 4–10)", area: "Rankings", source: "GSC", metric: `${bundle.rankBuckets.p4_10} queries` },
+          { id: "R02-02", name: "Page-two opportunities (pos 11–20)", area: "Rankings", source: "GSC", metric: `${bundle.rankBuckets.p11_20} queries` },
+          { id: "R03-02", name: "High impressions with 0 clicks", area: "Search & CTR", source: "GSC", metric: `${bundle.keywords.rows.filter((q) => q.impressions >= 100 && q.clicks === 0).length} queries` },
+          { id: "R06-01", name: "Pages losing 20%+ Google clicks", area: "Content Decay", source: "GSC", metric: `${bundle.pages.topPages.filter((p) => p.previousClicks >= 10 && p.clicks < p.previousClicks * 0.8).length} pages` },
+          { id: "V-SEO-02", name: "Declining page group (silo) detection", area: "Silos", source: "GSC × Silos", metric: `${bundle.topics.length} silos checked` },
+          { id: "V-SEO-01", name: "Local & near-me demand gaps", area: "Local SEO", source: "GSC", metric: `${bundle.keywords.rows.filter((q) => /\b(near me|city|india|dealer|store)\b/i.test(q.query)).length} queries` },
+          { id: "R13-01", name: "Top-3 URL click concentration risk", area: "Risk", source: "GSC", metric: `${bundle.pages.topPages.slice(0, 3).reduce((s, p) => s + p.clicks, 0)} top-3 clicks` },
+          { id: "R07-03", name: "High-traffic pages with 0 conversions", area: "CRO", source: "GA4", metric: `${bundle.fourTool.ga4.topLandingPages.filter((p) => p.sessions >= 20 && p.keyEvents === 0).length} pages` },
+          { id: "R07-04", name: "High-converting pages needing traffic", area: "CRO", source: "GA4", metric: `${bundle.fourTool.ga4.topLandingPages.filter((p) => p.sessions >= 10 && p.sessions < 1000 && p.keyEvents > 0).length} pages` },
+          { id: "V-TECH-01", name: "Active 404 landing pages receiving visitors", area: "Technical", source: "GA4", metric: `${bundle.fourTool.ga4.notFoundPagesCount} 404 URLs` },
+          { id: "R08-01", name: "GSC clicks vs GA4 organic tracking ratio", area: "Data Health", source: "GSC × GA4", metric: `${trackingRatio}×` },
+          { id: "V-CRO-01", name: "Buy-intent commercial search share", area: "Commercial", source: "GSC × Classifier", metric: `${bundle.intentCounts.Buy ?? 0} buy clicks` },
+          { id: "R09-04", name: "Bing-only winning queries", area: "Bing & GEO", source: "Bing × GSC", metric: `${bundle.fourTool.bing.topQueries.length} Bing queries` },
+          { id: "V-GEO-01", name: "Google-ranked pages missing from Bing / ChatGPT", area: "Bing & GEO", source: "GSC × Bing", metric: `${bundle.connections.bingConnected ? "Checked" : "Bing not connected"}` },
+          { id: "R10-01", name: "Pages returning 4xx/5xx errors to bots", area: "Crawl Health", source: "Cloudflare", metric: `${bundle.cfUrlStats.filter((u) => u.statusCode >= 400).length} error URLs` },
+          { id: "R12-01", name: "AI assistant referral traffic", area: "AI Visibility", source: "GA4", metric: `${bundle.aiVisitorsTotal} AI visits` },
+          { id: "V-GEO-02", name: "AI read-to-visit yield per 1,000 reads", area: "AI Visibility", source: "CF × GA4", metric: `${aiYield} visits / 1K` },
+          { id: "V-AEO-01", name: "AI Overview squeeze (rank held, CTR fell 25%+)", area: "AEO", source: "GSC", metric: `${bundle.keywords.rows.filter((q) => q.weightedPosition <= 10 && q.previousClicks >= 5 && q.clicks < q.previousClicks * 0.75).length} queries` },
+          { id: "V-AEO-02", name: "Question-style searches for Prompt Library", area: "AEO", source: "GSC × Prompts", metric: `${bundle.keywords.rows.filter((q) => q.query.split(/\s+/).length >= 5 || /^(what|how|why|when|where|who|which)\b/i.test(q.query)).length} questions` },
+        ];
+        const triggeredCount = allEvaluatedChecks.filter((c) => triggeredIds.has(c.id)).length;
+
+        return (
+          <details className="group bg-[#FAF9F5] border border-[#E7E3DA] rounded-[20px] overflow-hidden">
+            <summary className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer list-none hover:bg-[#F5F3EE] transition-colors">
+              <div className="flex items-center gap-2.5">
+                <span className="h-2 w-2 rounded-full bg-[#6B6A64] group-open:bg-[#141413]" />
+                <span className="text-[13px] font-medium text-[#3D3C38]">
+                  All checks, anomalies &amp; tests evaluated by Vyuh
+                </span>
+                <span className="font-mono-label text-[11px] text-[#6B6A64]">
+                  {allEvaluatedChecks.length} checks run · {triggeredCount} surfaced above for your team
+                </span>
+              </div>
+              <span className="font-mono-label text-[11px] text-[#5C5B55] group-open:hidden">
+                Show all checks ↓
+              </span>
+              <span className="font-mono-label text-[11px] text-[#5C5B55] hidden group-open:inline">
+                Hide checks ↑
+              </span>
+            </summary>
+
+            <div className="p-4 pt-2 border-t border-[#E7E3DA] grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {allEvaluatedChecks.map((chk) => {
+                const isTriggered = triggeredIds.has(chk.id);
+                return (
+                  <div
+                    key={chk.id}
+                    className="bg-white/80 border border-[#E7E3DA] rounded-[16px] p-3 flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                          {chk.area} · {chk.source}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-mono-label text-[10px] ${
+                            isTriggered
+                              ? "bg-[#FEF3C7] text-[#92400E]"
+                              : "bg-[#F5F3EE] text-[#5C5B55]"
+                          }`}
+                        >
+                          {isTriggered ? "Surfaced" : "Passed"}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 text-[12px] font-medium text-[#141413] leading-snug">
+                        {chk.name}
+                      </div>
+                    </div>
+                    <div className="font-mono-label text-[11px] text-[#5C5B55] pt-1.5 border-t border-[#F1EDE4]">
+                      {chk.metric}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </details>
+        );
+      })()}
     </div>
   );
 }

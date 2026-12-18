@@ -154,7 +154,7 @@ export default async function ClientOverviewPage({
       connected: connections.ga4Connected,
       value: formatCompact(fourTool.ga4.metrics.keyEvents),
       deltaPct: fourTool.ga4.deltas.keyEventsPct,
-      href: `/sites/${siteId}/ga4`,
+      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
     },
     {
       label: "Revenue",
@@ -165,7 +165,7 @@ export default async function ClientOverviewPage({
           ? `${currencySymbol}${formatCompact(fourTool.ga4.metrics.revenue)}`
           : "—",
       deltaPct: fourTool.ga4.deltas.revenuePct,
-      href: `/sites/${siteId}/ga4`,
+      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
     },
     {
       label: "AI visits",
@@ -187,7 +187,7 @@ export default async function ClientOverviewPage({
       source: "cloudflare",
       connected: connections.cfConnected,
       value: `${botErrorRatePct}%`,
-      href: `/sites/${siteId}/crawlers`,
+      href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
     },
   ];
 
@@ -246,10 +246,10 @@ export default async function ClientOverviewPage({
       100,
       Math.round(
         (connections.gscConnected ? 35 : 0) +
-          (connections.ga4Connected ? 25 : 0) +
-          (connections.bingConnected ? 15 : 0) +
-          (connections.cfConnected ? 15 : 0) +
-          (overview.openAlerts.length === 0 ? 10 : Math.max(0, 10 - overview.openAlerts.length * 2))
+        (connections.ga4Connected ? 25 : 0) +
+        (connections.bingConnected ? 15 : 0) +
+        (connections.cfConnected ? 15 : 0) +
+        (overview.openAlerts.length === 0 ? 10 : Math.max(0, 10 - overview.openAlerts.length * 2))
       )
     )
   );
@@ -363,7 +363,7 @@ export default async function ClientOverviewPage({
               </span>
             }
             footerText="Composite: ranks, CTR, index, AI access"
-            href={`/sites/${siteId}/insights`}
+            href={`/sites/${siteId}/detail/visibility-scores?days=${days}`}
           >
             <div className="flex items-center justify-around py-3">
               <ScoreRing label="SEO" score={visibilityScores.seo} color="#3B6FD8" />
@@ -392,9 +392,8 @@ export default async function ClientOverviewPage({
                     <div className="col-span-6 h-2.5 rounded-full bg-[#F5F3EE] overflow-hidden">
                       {v !== null && (
                         <div
-                          className={`h-full rounded-full ${
-                            v >= 0 ? "bg-[#2E9E66]" : "bg-[#D9442B]"
-                          }`}
+                          className={`h-full rounded-full ${v >= 0 ? "bg-[#2E9E66]" : "bg-[#D9442B]"
+                            }`}
                           style={{ width: `${widthPct}%` }}
                         />
                       )}
@@ -417,14 +416,10 @@ export default async function ClientOverviewPage({
           </div>
           <div className="mt-3 pt-2 border-t border-[#F1EDE4]">
             <Link
-              href={
-                overview.openAlerts[0]
-                  ? `/alerts/${overview.openAlerts[0].id}`
-                  : `/sites/${siteId}/insights`
-              }
+              href={`/sites/${siteId}/detail/why-it-moved?days=${days}`}
               className="font-mono-label text-[11px] text-[#3B6FD8] hover:underline"
             >
-              Open diagnosis →
+              Open breakdown →
             </Link>
           </div>
         </div>
@@ -439,7 +434,7 @@ export default async function ClientOverviewPage({
               </span>
             }
             footerText="GSC + GA4 organic only"
-            href={`/sites/${siteId}/ga4`}
+            href={`/sites/${siteId}/detail/search-to-conversion?days=${days}`}
           >
             <V4Funnel
               steps={[
@@ -461,7 +456,7 @@ export default async function ClientOverviewPage({
             title="Traffic mix"
             source="ga4"
             footerText="GA4 channels"
-            href={`/sites/${siteId}/ga4`}
+            href={`/sites/${siteId}/detail/channel-mix?days=${days}`}
           >
             <V4Donut
               segments={trafficSlices}
@@ -475,7 +470,7 @@ export default async function ClientOverviewPage({
             title="Engine share"
             source="bing"
             footerText="Google vs Bing vs AI visits"
-            href={`/sites/${siteId}/bing`}
+            href={`/sites/${siteId}/detail/google-vs-bing?days=${days}`}
           >
             <div className="space-y-4 py-2">
               <V4SplitBar
@@ -504,7 +499,7 @@ export default async function ClientOverviewPage({
               </span>
             }
             footerText="GSC clicks × silos"
-            href={`/sites/${siteId}/gsc`}
+            href={`/sites/${siteId}/detail/page-groups?days=${days}`}
           >
             <V4RankedBars
               barColor="#3B6FD8"
@@ -580,7 +575,7 @@ export default async function ClientOverviewPage({
             title="Bot access"
             source="cloudflare"
             footerText="Green = 200 OK · Amber = partial errors · Red = blocked"
-            href={`/sites/${siteId}/crawlers`}
+            href={`/sites/${siteId}/detail/can-bots-open?days=${days}`}
           >
             <V4Heatmap
               rows={botMatrix.rows}
@@ -594,7 +589,7 @@ export default async function ClientOverviewPage({
             title="AI at a glance"
             source="ai"
             footerText="GA4 AI referrals + Cloudflare bot reads + Bing AI"
-            href={`/sites/${siteId}/ai`}
+            href={`/sites/${siteId}/detail/ai-assistants?days=${days}`}
           >
             <V4RankedBars
               barColor="#7357E8"
@@ -627,7 +622,7 @@ export default async function ClientOverviewPage({
             title="Brand vs non-brand"
             source="gsc"
             footerText="Share of Google Search clicks"
-            href={`/sites/${siteId}/gsc`}
+            href={`/sites/${siteId}/detail/brand-vs-non-brand?days=${days}`}
           >
             <V4SplitBar
               segments={[
@@ -648,7 +643,7 @@ export default async function ClientOverviewPage({
               </span>
             }
             footerText="Recent annotations & seasonal refresh window"
-            href={`/sites/${siteId}/settings`}
+            href={`/sites/${siteId}/detail/coming-up?days=${days}`}
           >
             {overview.annotations.length > 0 ? (
               <div className="space-y-2 text-[12px]">

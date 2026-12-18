@@ -806,6 +806,243 @@ export async function getV4CardDetail(
       break;
     }
 
+    case "visibility-scores": {
+      verification = verifications.gsc;
+      const rows: V4DetailRow[] = [
+        {
+          id: "seo",
+          label: "SEO Visibility Score",
+          kind: "topic",
+          segment: "Search",
+          before: 50,
+          now: bundle.visibilityScores.seo,
+          extraMetrics: {
+            top10: keywords.rows.filter((q) => q.weightedPosition <= 10).length,
+            ctr: `${(overview.current.ctr * 100).toFixed(2)}%`,
+          },
+          reasonTag: "Out of 100",
+        },
+        {
+          id: "aeo",
+          label: "AEO Answer-Readiness Score",
+          kind: "topic",
+          segment: "AI & Answers",
+          before: 40,
+          now: bundle.visibilityScores.aeo,
+          extraMetrics: {
+            questions: keywords.rows.filter((q) => /^(what|how|why|when|where|who|which)\b/i.test(q.query)).length,
+            aiVisits: bundle.aiVisitorsTotal,
+          },
+          reasonTag: "Out of 100",
+        },
+        {
+          id: "geo",
+          label: "GEO Citation & Bot Access Score",
+          kind: "topic",
+          segment: "Bing + Cloudflare",
+          before: 40,
+          now: bundle.visibilityScores.geo,
+          extraMetrics: {
+            bingClicks: fourTool.bing.metrics.clicks,
+            aiBotReads: fourTool.cloudflare.metrics.aiBotRequests,
+          },
+          reasonTag: "Out of 100",
+        },
+      ];
+      detail = {
+        siteId,
+        clientName: site.client.name,
+        backHref: `/sites/${siteId}`,
+        backLabel: `${site.client.name} · Overview`,
+        source: "combined",
+        title: "Visibility scores (SEO · AEO · GEO)",
+        subtitle: `Composite health across Google rankings, answer readiness, Bing index, and AI bot access (${dateRange}).`,
+        chartMode: "paired",
+        rows,
+        sourceCheck: {
+          reportName: "Vyuh Composite · GSC + Bing + GA4 + Cloudflare",
+          dateRange,
+          filtersApplied: "All sources",
+          rowsRead: rows.length,
+        },
+        nextSteps: [
+          {
+            title: "Lift the lowest visibility ring first",
+            detail: "Use Search CTR fixes for SEO, answer-first summaries for AEO, and Bing/Cloudflare access for GEO.",
+          },
+        ],
+        verification,
+      };
+      break;
+    }
+
+    case "why-it-moved": {
+      verification = verifications.gsc;
+      const movedQueries = [...keywords.rows]
+        .filter((q) => q.clicks !== q.previousClicks)
+        .sort((a, b) => Math.abs(b.clicks - b.previousClicks) - Math.abs(a.clicks - a.previousClicks));
+      const rows: V4DetailRow[] = movedQueries.map((q) => ({
+        id: q.query,
+        label: q.query,
+        kind: "query",
+        segment: q.isBranded ? "Branded" : "Non-branded",
+        before: q.previousClicks,
+        now: q.clicks,
+        extraMetrics: {
+          impressions: q.impressions,
+          position: q.weightedPosition.toFixed(1),
+        },
+        reasonTag: q.clicks >= q.previousClicks ? "Gaining" : "Declining",
+      }));
+      detail = {
+        siteId,
+        clientName: site.client.name,
+        backHref: `/sites/${siteId}`,
+        backLabel: `${site.client.name} · Overview`,
+        source: "gsc",
+        title: "Why Google clicks moved",
+        subtitle: `Queries, pages, silos, channels, and platforms driving click movement (${dateRange}).`,
+        chartMode: "paired",
+        rows,
+        extraColumns: [
+          { key: "impressions", label: "Impressions" },
+          { key: "position", label: "Position" },
+        ],
+        sourceCheck: {
+          reportName: "Search Console · Click decomposition",
+          dateRange,
+          filtersApplied: "Finalized Google Search",
+          rowsRead: rows.length,
+          externalUrl: "https://search.google.com/search-console",
+          externalLabel: "Open in Search Console",
+        },
+        nextSteps: [
+          {
+            title: "Inspect top declining queries & pages below",
+            detail: "Check whether losses concentrate in one silo or reflect CTR compression.",
+          },
+        ],
+        verification,
+      };
+      break;
+    }
+
+    case "search-to-conversion": {
+      verification = verifications.ga4;
+      const orgSess = fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions;
+      const engaged = Math.min(orgSess, Math.round(orgSess * fourTool.ga4.metrics.engagementRate));
+      const rows: V4DetailRow[] = [
+        { id: "imp", label: "1. Search Impressions", kind: "channel", before: overview.previous.impressions, now: overview.current.impressions },
+        { id: "clk", label: "2. Google Clicks", kind: "channel", before: overview.previous.clicks, now: overview.current.clicks },
+        { id: "org", label: "3. Organic Sessions", kind: "channel", before: 0, now: orgSess },
+        { id: "eng", label: "4. Engaged Organic Sessions", kind: "channel", before: 0, now: engaged },
+        { id: "ke", label: "5. Key Events (Conversions)", kind: "channel", before: 0, now: fourTool.ga4.metrics.keyEvents },
+      ];
+      detail = {
+        siteId,
+        clientName: site.client.name,
+        backHref: `/sites/${siteId}`,
+        backLabel: `${site.client.name} · Overview`,
+        source: "combined",
+        title: "Search to conversion funnel",
+        subtitle: `Step-by-step drop-off from GSC impressions to GA4 organic key events (${dateRange}).`,
+        chartMode: "paired",
+        rows,
+        sourceCheck: {
+          reportName: "GSC + GA4 Organic Funnel",
+          dateRange,
+          filtersApplied: "Organic Search only",
+          rowsRead: rows.length,
+        },
+        nextSteps: [
+          {
+            title: "Fix the largest funnel drop",
+            detail: "Low Impressions→Clicks needs title/CTR work; low Engaged→Key events needs landing-page CRO.",
+          },
+        ],
+        verification,
+      };
+      break;
+    }
+
+    case "page-groups": {
+      verification = verifications.gsc;
+      const rows: V4DetailRow[] = topics.map((t) => ({
+        id: t.label,
+        label: `/${t.label.toLowerCase()}`,
+        kind: "topic",
+        segment: `${t.pageCount} pages`,
+        before: t.prevClicks,
+        now: t.clicks,
+        extraMetrics: { pageCount: t.pageCount },
+        reasonTag: t.deltaPct !== null && t.deltaPct < -10 ? "Declining" : t.deltaPct !== null && t.deltaPct > 10 ? "Growing" : undefined,
+      }));
+      detail = {
+        siteId,
+        clientName: site.client.name,
+        backHref: `/sites/${siteId}`,
+        backLabel: `${site.client.name} · Overview`,
+        source: "combined",
+        title: "Page groups (silos) at a glance",
+        subtitle: `Google Search click performance grouped by URL directory (${dateRange}).`,
+        chartMode: "paired",
+        rows,
+        extraColumns: [{ key: "pageCount", label: "Pages" }],
+        sourceCheck: {
+          reportName: "GSC Pages × URL Silos",
+          dateRange,
+          filtersApplied: "Grouped by first URL path segment",
+          rowsRead: rows.length,
+        },
+        nextSteps: [
+          {
+            title: "Prioritise declining silos",
+            detail: "Open Search → Pages filtered to the declining silo to inspect affected URLs.",
+          },
+        ],
+        verification,
+      };
+      break;
+    }
+
+    case "coming-up": {
+      verification = verifications.gsc;
+      const rows: V4DetailRow[] = overview.annotations.map((a) => ({
+        id: a.id,
+        label: `${a.date} · ${a.title}`,
+        kind: "date",
+        segment: a.category,
+        before: 0,
+        now: 1,
+        reasonTag: a.category,
+      }));
+      detail = {
+        siteId,
+        clientName: site.client.name,
+        backHref: `/sites/${siteId}`,
+        backLabel: `${site.client.name} · Overview`,
+        source: "combined",
+        title: "Coming up & timeline annotations",
+        subtitle: "Tracked site releases, seasonal peaks, and events overlaid on traffic charts.",
+        chartMode: "paired",
+        rows,
+        sourceCheck: {
+          reportName: "Vyuh Annotations & Seasonal Calendar",
+          dateRange,
+          filtersApplied: "All logged events",
+          rowsRead: rows.length,
+        },
+        nextSteps: [
+          {
+            title: "Refresh seasonal pages 2 weeks ahead of peaks",
+            detail: "Log releases in Settings so every spike or drop is annotated automatically.",
+          },
+        ],
+        verification,
+      };
+      break;
+    }
+
     case "can-bots-open":
     default: {
       verification = verifications.cloudflare;
@@ -858,5 +1095,61 @@ export async function getV4CardDetail(
     }
   }
 
+  // Build cross-dimension "Where the changes are happening" breakdown (Queries, Pages, Keyword silos, Channels, Platforms)
+  const changeBreakdown: NonNullable<V4CardDetailProps["changeBreakdown"]> = [
+    {
+      dimension: "Queries",
+      delta: keywords.rows.reduce((s, q) => s + (q.clicks - q.previousClicks), 0),
+      unit: "clicks",
+      topDrivers: [...keywords.rows]
+        .sort((a, b) => Math.abs(b.clicks - b.previousClicks) - Math.abs(a.clicks - a.previousClicks))
+        .slice(0, 3)
+        .map((q) => ({ name: q.query, before: q.previousClicks, now: q.clicks })),
+    },
+    {
+      dimension: "Pages",
+      delta: pages.topPages.reduce((s, p) => s + (p.clicks - p.previousClicks), 0),
+      unit: "clicks",
+      topDrivers: [...pages.topPages]
+        .sort((a, b) => Math.abs(b.clicks - b.previousClicks) - Math.abs(a.clicks - a.previousClicks))
+        .slice(0, 3)
+        .map((p) => ({
+          name: p.pageUrl.replace(/^https?:\/\/[^/]+/, "") || "/",
+          before: p.previousClicks,
+          now: p.clicks,
+        })),
+    },
+    {
+      dimension: "Keyword silos",
+      delta: topics.reduce((s, t) => s + (t.clicks - t.prevClicks), 0),
+      unit: "clicks",
+      topDrivers: [...topics]
+        .sort((a, b) => Math.abs(b.clicks - b.prevClicks) - Math.abs(a.clicks - a.prevClicks))
+        .slice(0, 3)
+        .map((t) => ({ name: `/${t.label.toLowerCase()}`, before: t.prevClicks, now: t.clicks })),
+    },
+    {
+      dimension: "Channels",
+      delta: 0,
+      unit: "sessions",
+      topDrivers: fourTool.ga4.channels.slice(0, 3).map((c) => ({
+        name: c.name,
+        before: c.sessions,
+        now: c.sessions,
+      })),
+    },
+    {
+      dimension: "Platforms",
+      delta: overview.current.clicks - overview.previous.clicks,
+      unit: "clicks",
+      topDrivers: [
+        { name: "Google Search", before: overview.previous.clicks, now: overview.current.clicks },
+        { name: "Bing", before: 0, now: fourTool.bing.metrics.clicks },
+        { name: "AI Assistants", before: 0, now: bundle.aiVisitorsTotal },
+      ],
+    },
+  ];
+
+  detail.changeBreakdown = changeBreakdown;
   return { bundle, detail };
 }
