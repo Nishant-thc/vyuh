@@ -156,8 +156,25 @@ export async function resolveSiteDateWindow(
     select: { date: true },
   });
 
-  const anchor = latest?.date ?? toIsoDate(new Date());
-  return computeDateWindowFromAnchor(anchor, opts);
+  let anchor = latest?.date;
+  if (!anchor) {
+    const latestAnyGsc = await prisma.gscDailyTotal.findFirst({
+      where: { siteId },
+      orderBy: { date: "desc" },
+      select: { date: true },
+    });
+    anchor = latestAnyGsc?.date;
+  }
+  if (!anchor) {
+    const latestGa4 = await prisma.ga4DailyFact.findFirst({
+      where: { siteId },
+      orderBy: { date: "desc" },
+      select: { date: true },
+    });
+    anchor = latestGa4?.date;
+  }
+
+  return computeDateWindowFromAnchor(anchor ?? toIsoDate(new Date()), opts);
 }
 
 /**

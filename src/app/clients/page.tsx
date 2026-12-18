@@ -8,7 +8,7 @@ import {
   searchGoogleNewsForEvent,
 } from "@/lib/ai/web-rca";
 import { DeltaChip, V4Card } from "@/components/v4/primitives";
-import { formatCompact } from "@/components/v4/format";
+import { formatCompact, formatGscPropertyInfo } from "@/components/v4/format";
 import { V4RankedBars } from "@/components/v4/charts";
 
 export const dynamic = "force-dynamic";
@@ -212,6 +212,25 @@ export default async function ClientsDirectoryPage() {
                 <div className="font-mono-label text-[11px] text-[#6B6A64] truncate">
                   {ind} · {s.hostname}
                 </div>
+                {s.gscProperty && (() => {
+                  const propInfo = formatGscPropertyInfo(s.gscProperty);
+                  return (
+                    <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-mono-label text-[10px] shrink-0 border ${
+                          propInfo.isDomain
+                            ? "bg-[#EDF2FC] text-[#3B6FD8] border-[#C7D7F5]"
+                            : "bg-[#FAF9F5] text-[#5C5B55] border-[#E7E3DA]"
+                        }`}
+                      >
+                        {propInfo.kind}
+                      </span>
+                      <span className="font-mono-label text-[11px] text-[#5C5B55] truncate">
+                        {propInfo.label}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="mt-4 flex items-baseline justify-between">
                   <div>

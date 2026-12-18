@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare } from "lucide-react";
+import { formatGscPropertyInfo } from "./format";
 
 export interface ClientTopBarSourceChip {
   key: "gsc" | "ga4" | "bing" | "cloudflare";
@@ -16,6 +17,7 @@ export interface ClientTopBarProps {
   siteId: string;
   clientName: string;
   hostname: string;
+  gscProperty?: string | null;
   industry?: string | null;
   market?: string | null;
   sources: ClientTopBarSourceChip[];
@@ -31,6 +33,7 @@ export function ClientTopBar({
   siteId,
   clientName,
   hostname,
+  gscProperty,
   industry,
   market,
   sources,
@@ -88,10 +91,27 @@ export function ClientTopBar({
             {clientName.slice(0, 1).toUpperCase()}
           </div>
           <div>
-            <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
-              CLIENTS / {industry ? `${industry} · ` : ""}
-              {market ? `${market} · ` : ""}
-              {hostname}
+            <div className="flex flex-wrap items-center gap-2 font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
+              <span>
+                CLIENTS / {industry ? `${industry} · ` : ""}
+                {market ? `${market} · ` : ""}
+                {hostname}
+              </span>
+              {gscProperty && (() => {
+                const propInfo = formatGscPropertyInfo(gscProperty);
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full normal-case tracking-normal text-[10px] font-medium border ${
+                      propInfo.isDomain
+                        ? "bg-[#EDF2FC] text-[#3B6FD8] border-[#C7D7F5]"
+                        : "bg-[#FAF9F5] text-[#5C5B55] border-[#E7E3DA]"
+                    }`}
+                    title={propInfo.label}
+                  >
+                    {propInfo.kind}: {propInfo.label}
+                  </span>
+                );
+              })()}
             </div>
             <div className="flex flex-wrap items-center gap-2.5 mt-0.5">
               <h1 className="font-serif-display text-[32px] leading-[1.05] text-[#141413]">

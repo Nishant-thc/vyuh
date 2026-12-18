@@ -258,6 +258,34 @@ export async function syncLiveBingForSite(params: {
     });
   }
 
+  // Upsert Bing top queries first so daily positionSum can be computed from real query positions
+  const bingQueryRows = (queryJson.d ?? [])
+    .filter((q) => Boolean(q.Query))
+    .map((q) => {
+      const impressions = q.Impressions ?? 0;
+      const pos =
+        typeof q.AvgImpressionPosition === "number" && q.AvgImpressionPosition > 0
+          ? q.AvgImpressionPosition
+          : 0;
+      return {
+        siteId: params.siteId,
+        date: parseBingWcfDate(q.Date),
+        query: q.Query,
+        clicks: q.Clicks ?? 0,
+        impressions,
+        positionSum: impressions * pos,
+      };
+    });
+
+  const posByDate = new Map<string, { imp: number; posSum: number }>();
+  for (const q of bingQueryRows) {
+    if (q.positionSum <= 0 || q.impressions <= 0) continue;
+    const cur = posByDate.get(q.date) ?? { imp: 0, posSum: 0 };
+    cur.imp += q.impressions;
+    cur.posSum += q.positionSum;
+    posByDate.set(q.date, cur);
+  }
+
   // Batch write all Bing days in 2 DB queries instead of 180 sequential round-trips (fast on Vercel serverless!)
   const rowsToInsert = (trafficJson.d ?? []).map((t) => {
     const date = parseBingWcfDate(t.Date);
@@ -267,12 +295,15 @@ export async function syncLiveBingForSite(params: {
       crawlErrors: 0,
       inboundLinks: 0,
     };
+    const posAgg = posByDate.get(date);
+    const avgPos = posAgg && posAgg.imp > 0 ? posAgg.posSum / posAgg.imp : 0;
+    const impressions = t.Impressions ?? 0;
     return {
       siteId: params.siteId,
       date,
       clicks: t.Clicks ?? 0,
-      impressions: t.Impressions ?? 0,
-      positionSum: (t.Impressions ?? 0) * 10,
+      impressions,
+      positionSum: impressions * avgPos,
       inIndex: crawl.inIndex,
       pagesCrawled: crawl.pagesCrawled,
       crawlErrors: crawl.crawlErrors,
@@ -300,22 +331,6 @@ export async function syncLiveBingForSite(params: {
     ]);
   }
 
-  // Upsert Bing top queries when returned by GetQueryStats
-  const bingQueryRows = (queryJson.d ?? [])
-    .filter((q) => Boolean(q.Query))
-    .slice(0, 2000)
-    .map((q) => {
-      const impressions = q.Impressions ?? 0;
-      const pos = q.AvgImpressionPosition && q.AvgImpressionPosition > 0 ? q.AvgImpressionPosition : 8.5;
-      return {
-        siteId: params.siteId,
-        date: parseBingWcfDate(q.Date),
-        query: q.Query,
-        clicks: q.Clicks ?? 0,
-        impressions,
-        positionSum: impressions * pos,
-      };
-    });
   if (bingQueryRows.length > 0) {
     const qDates = Array.from(new Set(bingQueryRows.map((r) => r.date)));
     await prisma.$transaction([
@@ -332,10 +347,12 @@ export async function syncLiveBingForSite(params: {
   // Upsert Bing top pages when returned by GetPageStats
   const bingPageRows = (pageJson.d ?? [])
     .filter((p) => Boolean(p.Page || p.Query))
-    .slice(0, 2000)
     .map((p) => {
       const impressions = p.Impressions ?? 0;
-      const pos = p.AvgImpressionPosition && p.AvgImpressionPosition > 0 ? p.AvgImpressionPosition : 8.0;
+      const pos =
+        typeof p.AvgImpressionPosition === "number" && p.AvgImpressionPosition > 0
+          ? p.AvgImpressionPosition
+          : 0;
       return {
         siteId: params.siteId,
         date: parseBingWcfDate(p.Date),

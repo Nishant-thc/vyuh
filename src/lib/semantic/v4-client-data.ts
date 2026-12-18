@@ -357,6 +357,7 @@ export async function getV4ClientBundle(
       siteId: site.id,
       clientName: site.client.name,
       hostname: site.hostname,
+      gscProperty: site.gscProperty,
       industry: site.client.industry,
       market: null,
       sources,

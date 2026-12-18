@@ -290,7 +290,9 @@ export async function syncLiveGscForSite(params: {
   days?: number;
 }) {
   const accessToken = await getFreshGoogleAccessToken(params.connectionId);
-  const days = Math.min(params.days ?? 28, 480); // Up to 16 months (GSC API max)
+  const requestedDays = params.days ?? 28;
+  // Sync at least 2x window (min 60d, max 480d) so both current AND baseline periods are populated
+  const days = Math.min(Math.max(requestedDays * 2 + 4, 60), 480);
   const startDate = isoDateDaysAgo(days + 2);
   const endDate = isoDateDaysAgo(1);
   const provisionalCutoff = isoDateDaysAgo(3);
@@ -352,8 +354,8 @@ export async function syncLiveGscForSite(params: {
     isProvisional: r.keys[0] >= provisionalCutoff,
   }));
 
-  // Batch replace Pages grain (100x faster over remote Supabase)
-  const pageBatch = pageApiRows.slice(0, 5000);
+  // Batch replace Pages grain (ingest full window, no premature 5k truncation)
+  const pageBatch = pageApiRows;
   if (pageBatch.length > 0) {
     const pDates = Array.from(new Set(pageBatch.map((r) => r.keys[0])));
     await prisma.gscPageFact.deleteMany({
@@ -388,7 +390,7 @@ export async function syncLiveGscForSite(params: {
       positionSum: r.position * r.impressions,
       isProvisional: r.keys[0] >= provisionalCutoff,
     })),
-    ...countryApiRows.slice(0, 2000).map((r) => ({
+    ...countryApiRows.map((r) => ({
       siteId: params.siteId,
       date: r.keys[0],
       dimensionType: "COUNTRY",
@@ -433,9 +435,9 @@ export async function syncLiveGscForSite(params: {
   return {
     ...baseRes,
     daysRequested: days,
-    pagesSynced: Math.min(pageApiRows.length, 5000),
+    pagesSynced: pageApiRows.length,
     devicesSynced: deviceApiRows.length,
-    countriesSynced: Math.min(countryApiRows.length, 2000),
+    countriesSynced: countryApiRows.length,
   };
 }
 
