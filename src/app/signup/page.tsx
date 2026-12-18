@@ -106,10 +106,15 @@ export default async function SignUpPage({
         </button>
       </form>
 
-      <div className="text-xs text-slate-500 text-center pt-2 border-t border-slate-100">
-        Already have an account?{" "}
-        <Link href="/login" className="text-teal-700 font-medium hover:underline">
-          Sign in
+      <div className="text-xs text-slate-500 text-center pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+        <span>
+          Already have an account?{" "}
+          <Link href="/login" className="text-teal-700 font-medium hover:underline">
+            Sign in
+          </Link>
+        </span>
+        <Link href="/demo" className="text-slate-700 font-semibold hover:text-teal-700 hover:underline">
+          View Live Demo →
         </Link>
       </div>
     </div>

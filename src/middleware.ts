@@ -4,6 +4,7 @@ import type { NextRequest } from "next/server";
 const PUBLIC_PATHS = [
   "/signup",
   "/login",
+  "/demo",
   "/share",
   "/client-connect",
   "/.well-known",
@@ -12,6 +13,10 @@ const PUBLIC_PATHS = [
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  if (process.env.DEMO_INSTANT === "true" && pathname === "/") {
+    return NextResponse.rewrite(new URL("/demo", request.url));
+  }
 
   // Allow Next internals, static files, and API routes (API routes enforce their own auth/RBAC)
   if (
