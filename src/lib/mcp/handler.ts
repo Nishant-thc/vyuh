@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { AuthorizationError } from "@/lib/auth/rbac";
 import type { AuthenticatedMcpContext } from "@/lib/mcp/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import {
   executeMcpTool,
   MCP_PROMPTS,
@@ -86,6 +87,15 @@ export async function handleMcpJsonRpc(
   authCtx: AuthenticatedMcpContext,
   sessionIdHeader?: string | null
 ) {
+  const rl = checkRateLimit(`mcp:${authCtx.user.orgId}:${authCtx.user.id}`, 120, 60_000);
+  if (!rl.allowed) {
+    return rpcError(
+      body.id,
+      -32029,
+      `Rate limit exceeded. Retry after ${rl.retryAfterSec}s.`,
+      429
+    );
+  }
   const activeSessionId = sessionIdHeader || authCtx.sessionId;
   try {
     switch (body.method) {

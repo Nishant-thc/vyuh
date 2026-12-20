@@ -83,67 +83,81 @@ export async function exchangeGoogleCode(
   };
 }
 
+const googleTokenRefreshLocks = new Map<string, Promise<string>>();
+
 export async function getFreshGoogleAccessToken(connectionId: string): Promise<string> {
-  const conn = await prisma.sourceConnection.findUniqueOrThrow({
-    where: { id: connectionId },
-  });
-  if (!conn.encryptedCredentials) {
-    throw new Error("No encrypted Google credentials stored for this connection.");
-  }
-  const creds = JSON.parse(decryptSecret(conn.encryptedCredentials)) as {
-    accessToken?: string;
-    refreshToken?: string;
-    expiresAt?: number;
-  };
+  const inflight = googleTokenRefreshLocks.get(connectionId);
+  if (inflight) return inflight;
 
-  if (creds.accessToken && creds.expiresAt && creds.expiresAt > Date.now() + 60_000) {
-    return creds.accessToken;
-  }
+  const task = (async () => {
+    const conn = await prisma.sourceConnection.findUniqueOrThrow({
+      where: { id: connectionId },
+    });
+    if (!conn.encryptedCredentials) {
+      throw new Error("No encrypted Google credentials stored for this connection.");
+    }
+    const creds = JSON.parse(decryptSecret(conn.encryptedCredentials)) as {
+      accessToken?: string;
+      refreshToken?: string;
+      expiresAt?: number;
+    };
 
-  if (!creds.refreshToken) {
-    throw new Error("Google refresh token missing — please reconnect Google account.");
-  }
+    if (creds.accessToken && creds.expiresAt && creds.expiresAt > Date.now() + 60_000) {
+      return creds.accessToken;
+    }
 
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: process.env.GOOGLE_CLIENT_ID ?? "",
-      client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-      refresh_token: creds.refreshToken,
-      grant_type: "refresh_token",
-    }),
-  });
-  const json = (await res.json()) as {
-    access_token?: string;
-    expires_in?: number;
-    error_description?: string;
-  };
-  if (!res.ok || !json.access_token) {
+    if (!creds.refreshToken) {
+      throw new Error("Google refresh token missing — please reconnect Google account.");
+    }
+
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID ?? "",
+        client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+        refresh_token: creds.refreshToken,
+        grant_type: "refresh_token",
+      }),
+    });
+    const json = (await res.json()) as {
+      access_token?: string;
+      expires_in?: number;
+      error_description?: string;
+    };
+    if (!res.ok || !json.access_token) {
+      await prisma.sourceConnection.update({
+        where: { id: connectionId },
+        data: {
+          status: "NEEDS_RECONNECT",
+          errorMessage: json.error_description ?? "Token refresh failed",
+        },
+      });
+      throw new Error(json.error_description ?? "Google token refresh failed");
+    }
+
+    const updatedCreds = {
+      accessToken: json.access_token,
+      refreshToken: creds.refreshToken,
+      expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+    };
     await prisma.sourceConnection.update({
       where: { id: connectionId },
       data: {
-        status: "NEEDS_RECONNECT",
-        errorMessage: json.error_description ?? "Token refresh failed",
+        encryptedCredentials: encryptSecret(JSON.stringify(updatedCreds)),
+        status: "CONNECTED",
+        errorMessage: null,
       },
     });
-    throw new Error(json.error_description ?? "Google token refresh failed");
-  }
+    return json.access_token;
+  })();
 
-  const updatedCreds = {
-    accessToken: json.access_token,
-    refreshToken: creds.refreshToken,
-    expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
-  };
-  await prisma.sourceConnection.update({
-    where: { id: connectionId },
-    data: {
-      encryptedCredentials: encryptSecret(JSON.stringify(updatedCreds)),
-      status: "CONNECTED",
-      errorMessage: null,
-    },
-  });
-  return json.access_token;
+  googleTokenRefreshLocks.set(connectionId, task);
+  try {
+    return await task;
+  } finally {
+    googleTokenRefreshLocks.delete(connectionId);
+  }
 }
 
 export async function listGoogleProperties(accessToken: string): Promise<{
@@ -486,9 +500,33 @@ export async function syncLiveGa4ForSite(params: {
     };
   }
 
+  async function runGa4ReportPaginated(
+    body: Record<string, unknown>,
+    maxRows = 25_000
+  ) {
+    const pageSize = 5_000;
+    const allRows: Array<{
+      dimensionValues: Array<{ value: string }>;
+      metricValues: Array<{ value: string }>;
+    }> = [];
+    let offset = 0;
+    while (allRows.length < maxRows) {
+      const json = await runGa4Report({
+        ...body,
+        limit: Math.min(pageSize, maxRows - allRows.length),
+        offset,
+      });
+      const batch = json.rows ?? [];
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
+      offset += pageSize;
+    }
+    return { rows: allRows };
+  }
+
   const dateRanges = [{ startDate: `${days}daysAgo`, endDate: "yesterday" }];
 
-  // Fetch all 3 reports in parallel
+  // Fetch all 3 reports in parallel (fail loudly instead of silently returning empty rows)
   const [dailyJson, channelJson, landingJson] = await Promise.all([
     runGa4Report({
       dateRanges,
@@ -504,7 +542,7 @@ export async function syncLiveGa4ForSite(params: {
       ],
       limit: 1000,
     }),
-    runGa4Report({
+    runGa4ReportPaginated({
       dateRanges,
       dimensions: [
         { name: "date" },
@@ -516,9 +554,8 @@ export async function syncLiveGa4ForSite(params: {
         { name: "keyEvents" },
         { name: "totalRevenue" },
       ],
-      limit: 5000,
-    }).catch(() => ({ rows: [] })),
-    runGa4Report({
+    }),
+    runGa4ReportPaginated({
       dateRanges,
       dimensions: [
         { name: "date" },
@@ -526,8 +563,7 @@ export async function syncLiveGa4ForSite(params: {
         { name: "pageTitle" },
       ],
       metrics: [{ name: "sessions" }, { name: "keyEvents" }],
-      limit: 5000,
-    }).catch(() => ({ rows: [] })),
+    }),
   ]);
 
   const fmtDate = (raw: string) =>
@@ -554,10 +590,12 @@ export async function syncLiveGa4ForSite(params: {
     .filter((r): r is NonNullable<typeof r> => r !== null);
 
   if (ga4Rows.length > 0) {
-    await prisma.ga4DailyFact.deleteMany({
-      where: { siteId: params.siteId, date: { in: ga4Rows.map((r) => r.date) } },
+    await prisma.$transaction(async (tx) => {
+      await tx.ga4DailyFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: ga4Rows.map((r) => r.date) } },
+      });
+      await tx.ga4DailyFact.createMany({ data: ga4Rows, skipDuplicates: true });
     });
-    await prisma.ga4DailyFact.createMany({ data: ga4Rows, skipDuplicates: true });
   }
 
   // 2. Channels & Source/Medium
@@ -584,15 +622,17 @@ export async function syncLiveGa4ForSite(params: {
 
   if (channelRecords.length > 0) {
     const channelDates = Array.from(new Set(channelRecords.map((r) => r.date)));
-    await prisma.ga4ChannelFact.deleteMany({
-      where: { siteId: params.siteId, date: { in: channelDates } },
-    });
-    for (let i = 0; i < channelRecords.length; i += 1000) {
-      await prisma.ga4ChannelFact.createMany({
-        data: channelRecords.slice(i, i + 1000),
-        skipDuplicates: true,
+    await prisma.$transaction(async (tx) => {
+      await tx.ga4ChannelFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: channelDates } },
       });
-    }
+      for (let i = 0; i < channelRecords.length; i += 1000) {
+        await tx.ga4ChannelFact.createMany({
+          data: channelRecords.slice(i, i + 1000),
+          skipDuplicates: true,
+        });
+      }
+    });
   }
 
   // 3. Landing Pages & 404s
@@ -618,15 +658,17 @@ export async function syncLiveGa4ForSite(params: {
 
   if (landingRecords.length > 0) {
     const lpDates = Array.from(new Set(landingRecords.map((r) => r.date)));
-    await prisma.ga4LandingPageFact.deleteMany({
-      where: { siteId: params.siteId, date: { in: lpDates } },
-    });
-    for (let i = 0; i < landingRecords.length; i += 1000) {
-      await prisma.ga4LandingPageFact.createMany({
-        data: landingRecords.slice(i, i + 1000),
-        skipDuplicates: true,
+    await prisma.$transaction(async (tx) => {
+      await tx.ga4LandingPageFact.deleteMany({
+        where: { siteId: params.siteId, date: { in: lpDates } },
       });
-    }
+      for (let i = 0; i < landingRecords.length; i += 1000) {
+        await tx.ga4LandingPageFact.createMany({
+          data: landingRecords.slice(i, i + 1000),
+          skipDuplicates: true,
+        });
+      }
+    });
   }
 
   return {

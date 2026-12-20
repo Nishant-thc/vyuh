@@ -60,52 +60,60 @@ export async function ingestGscSiteBatch(params: {
     exclusions: JSON.parse(b.exclusionsJson) as string[],
   }));
 
-  // Batch replace daily totals for the synced date window
-  if (params.dailyTotals.length > 0) {
-    const dates = Array.from(new Set(params.dailyTotals.map((d) => d.date)));
-    await prisma.gscDailyTotal.deleteMany({
-      where: { siteId: site.id, searchType: "WEB", date: { in: dates } },
-    });
-    await prisma.gscDailyTotal.createMany({
-      data: params.dailyTotals.map((row) => ({
-        siteId: site.id,
-        date: row.date,
-        searchType: row.searchType ?? "WEB",
-        clicks: row.clicks,
-        impressions: row.impressions,
-        positionSum: row.positionSum,
-        isProvisional: row.isProvisional,
-      })),
-      skipDuplicates: true,
-    });
-  }
-
-  // Batch replace query facts in chunks of 1,000
+  // Atomic batch replace of daily totals and query facts so partial writes never leave empty dates
   const queries = params.queryRows ?? [];
-  if (queries.length > 0) {
-    const qDates = Array.from(new Set(queries.map((q) => q.date)));
-    await prisma.gscQueryFact.deleteMany({
-      where: { siteId: site.id, searchType: "WEB", date: { in: qDates } },
-    });
-    const prepared = queries.map((q) => ({
-      siteId: site.id,
-      date: q.date,
-      query: q.query,
-      searchType: q.searchType ?? "WEB",
-      clicks: q.clicks,
-      impressions: q.impressions,
-      positionSum: q.positionSum,
-      isBranded: classifyBrandedQuery(q.query, brandedTerms),
-      bucketName: assignKeywordBucket(q.query, buckets),
-      isProvisional: q.isProvisional,
-    }));
-    for (let i = 0; i < prepared.length; i += 1000) {
-      await prisma.gscQueryFact.createMany({
-        data: prepared.slice(i, i + 1000),
-        skipDuplicates: true,
-      });
-    }
-  }
+  await prisma.$transaction(
+    async (tx) => {
+      if (params.dailyTotals.length > 0) {
+        const dates = Array.from(new Set(params.dailyTotals.map((d) => d.date)));
+        const searchTypes = Array.from(
+          new Set(params.dailyTotals.map((d) => d.searchType ?? "WEB"))
+        );
+        await tx.gscDailyTotal.deleteMany({
+          where: { siteId: site.id, searchType: { in: searchTypes }, date: { in: dates } },
+        });
+        await tx.gscDailyTotal.createMany({
+          data: params.dailyTotals.map((row) => ({
+            siteId: site.id,
+            date: row.date,
+            searchType: row.searchType ?? "WEB",
+            clicks: row.clicks,
+            impressions: row.impressions,
+            positionSum: row.positionSum,
+            isProvisional: row.isProvisional,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      if (queries.length > 0) {
+        const qDates = Array.from(new Set(queries.map((q) => q.date)));
+        const qTypes = Array.from(new Set(queries.map((q) => q.searchType ?? "WEB")));
+        await tx.gscQueryFact.deleteMany({
+          where: { siteId: site.id, searchType: { in: qTypes }, date: { in: qDates } },
+        });
+        const prepared = queries.map((q) => ({
+          siteId: site.id,
+          date: q.date,
+          query: q.query,
+          searchType: q.searchType ?? "WEB",
+          clicks: q.clicks,
+          impressions: q.impressions,
+          positionSum: q.positionSum,
+          isBranded: classifyBrandedQuery(q.query, brandedTerms),
+          bucketName: assignKeywordBucket(q.query, buckets),
+          isProvisional: q.isProvisional,
+        }));
+        for (let i = 0; i < prepared.length; i += 1000) {
+          await tx.gscQueryFact.createMany({
+            data: prepared.slice(i, i + 1000),
+            skipDuplicates: true,
+          });
+        }
+      }
+    },
+    { timeout: 30_000 }
+  );
 
   let reconciliation: ReconciliationResult | null = null;
   if (params.sourceTotalsForReconciliation && params.dailyTotals.length > 0) {

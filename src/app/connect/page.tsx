@@ -11,6 +11,8 @@ import { ConnectAccountsStrip } from "@/components/ConnectAccountsStrip";
 import { ClientPlatformMappingTable } from "@/components/ClientPlatformMappingTable";
 import { Plug } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export default async function ConnectSourcesPage({
   searchParams,
 }: {

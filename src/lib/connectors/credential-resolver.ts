@@ -87,23 +87,33 @@ export async function listGoogleCandidatesForProperty(
   return [...matched, ...fallback];
 }
 
-function isAuthOrQuotaError(err: unknown): { isAuth: boolean; isQuota: boolean; message: string } {
+function isAuthOrQuotaError(err: unknown): {
+  isTokenAuth: boolean;
+  isPropertyForbidden: boolean;
+  isQuota: boolean;
+  message: string;
+} {
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
-  const isAuth =
-    lower.includes("401") ||
-    lower.includes("403") ||
+  const isTokenAuth =
     lower.includes("invalid_grant") ||
-    lower.includes("unauthorized") ||
-    lower.includes("insufficient") ||
-    lower.includes("forbidden") ||
-    lower.includes("token refresh failed");
+    lower.includes("token refresh failed") ||
+    lower.includes("invalid_token") ||
+    lower.includes("refresh token missing") ||
+    /\b401\b/.test(lower) ||
+    lower.includes("unauthenticated");
+  const isPropertyForbidden =
+    !isTokenAuth &&
+    (/\b403\b/.test(lower) ||
+      lower.includes("insufficient") ||
+      lower.includes("forbidden") ||
+      lower.includes("permission"));
   const isQuota =
-    lower.includes("429") ||
+    /\b429\b/.test(lower) ||
     lower.includes("quota") ||
     lower.includes("rate limit") ||
     lower.includes("userratelimitexceeded");
-  return { isAuth, isQuota, message: msg };
+  return { isTokenAuth, isPropertyForbidden, isQuota, message: msg };
 }
 
 /**
@@ -147,8 +157,8 @@ export async function withGoogleFailover<T>(
       };
     } catch (err) {
       lastError = err;
-      const { isAuth, isQuota, message } = isAuthOrQuotaError(err);
-      if (isAuth) {
+      const { isTokenAuth, isPropertyForbidden, isQuota, message } = isAuthOrQuotaError(err);
+      if (isTokenAuth) {
         await prisma.sourceConnection
           .update({
             where: { id: cand.connectionId },
@@ -157,7 +167,7 @@ export async function withGoogleFailover<T>(
           .catch(() => null);
         continue;
       }
-      if (isQuota) {
+      if (isPropertyForbidden || isQuota) {
         continue;
       }
       // Non-auth/non-quota error: still try next candidate if this was an unmapped fallback
@@ -214,8 +224,8 @@ export async function withBingFailover<T>(
       return { result, connectionId: conn.id };
     } catch (err) {
       lastErr = err;
-      const { isAuth, isQuota, message } = isAuthOrQuotaError(err);
-      if (isAuth) {
+      const { isTokenAuth, isPropertyForbidden, isQuota, message } = isAuthOrQuotaError(err);
+      if (isTokenAuth) {
         await prisma.sourceConnection
           .update({
             where: { id: conn.id },
@@ -224,7 +234,7 @@ export async function withBingFailover<T>(
           .catch(() => null);
         continue;
       }
-      if (isQuota) continue;
+      if (isPropertyForbidden || isQuota) continue;
       throw err;
     }
   }

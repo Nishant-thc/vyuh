@@ -130,13 +130,22 @@ export async function getCurrentUser(): Promise<AuthContext> {
     if (ctx) return ctx;
   }
 
-  // 2. Demo workspace persona switcher cookie
+  const allowDemoFallback =
+    process.env.STAGING_OPEN_ACCESS === "true" ||
+    process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.NODE_ENV === "test";
+
+  if (!allowDemoFallback) {
+    throw new AuthorizationError("Authentication required. Please sign in.", 401);
+  }
+
+  // 2. Demo / staging / test persona switcher cookie
   let userId: string | undefined;
   try {
     const cookieStore = await cookies();
     userId = cookieStore.get("o_plus_user_id")?.value;
   } catch {
-    // outside request scope (e.g. scripts)
+    // outside request scope (e.g. scripts / Vitest)
   }
 
   if (userId) {
@@ -144,7 +153,7 @@ export async function getCurrentUser(): Promise<AuthContext> {
     if (ctx) return ctx;
   }
 
-  // Fallback to default seeded active OWNER for local demo workspace
+  // Fallback to default seeded active OWNER for staging/test workspace only
   const defaultOwner = await prisma.user.findFirst({
     where: { role: "OWNER", status: "ACTIVE" },
     orderBy: { createdAt: "asc" },

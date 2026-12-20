@@ -19,6 +19,9 @@ export default async function McpHubPage() {
     host ? `${proto}://${host}` : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh-sigma.vercel.app"
   ).replace(/\/+$/, "");
 
+  const canUseAgencyWideConnector =
+    user.status === "ACTIVE" && (user.role === "OWNER" || user.role === "ADMIN");
+
   const [authorizedSites, initialConnectivity, agencyConnector] = await Promise.all([
     user.status === "ACTIVE" && user.authorizedClientIds.length > 0
       ? prisma.site.findMany({
@@ -30,14 +33,15 @@ export default async function McpHubPage() {
     user.status === "ACTIVE"
       ? getConnectivityStatus(user, { scope: "auto", probeNetwork: false }).catch(() => null)
       : Promise.resolve(null),
-    user.status === "ACTIVE"
+    canUseAgencyWideConnector
       ? getOrCreateAgencyMcpConnector(user.orgId).catch(() => null)
       : Promise.resolve(null),
   ]);
 
-  const mcpEndpointUrl = agencyConnector
-    ? `${baseUrl}/api/mcp/${agencyConnector.connectorKey}`
-    : `${baseUrl}/mcp`;
+  const mcpEndpointUrl =
+    canUseAgencyWideConnector && agencyConnector
+      ? `${baseUrl}/api/mcp/${agencyConnector.connectorKey}`
+      : `${baseUrl}/mcp`;
 
   return (
     <div className="space-y-6">
@@ -71,6 +75,7 @@ export default async function McpHubPage() {
         mcpUrl={mcpEndpointUrl}
         userEmail={user.email}
         authorizedClientsCount={user.authorizedClientIds.length}
+        canRotate={canUseAgencyWideConnector}
       />
 
       <ConnectivityStatusPanel

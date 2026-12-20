@@ -27,6 +27,19 @@ import {
 } from "@/lib/mcp/auth";
 
 export async function switchPersonaAction(userId: string) {
+  const allowSwitch =
+    process.env.STAGING_OPEN_ACCESS === "true" ||
+    process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.NODE_ENV !== "production";
+  if (!allowSwitch) {
+    throw new AuthorizationError("Persona switching is disabled in production.", 403);
+  }
+  if (process.env.STAGING_OPEN_ACCESS !== "true") {
+    const current = await getCurrentUser();
+    if (current.role !== "OWNER") {
+      throw new AuthorizationError("Only workspace owners can switch personas.", 403);
+    }
+  }
   const cookieStore = await cookies();
   cookieStore.set("o_plus_user_id", userId, {
     httpOnly: true,
@@ -853,4 +866,15 @@ export async function runDatabaseDedupeAction(
       statusCode: 500,
     };
   }
+}
+
+export async function rotateAgencyConnectorAction() {
+  const user = await getCurrentUser();
+  if (user.role !== "OWNER" && user.role !== "ADMIN") {
+    throw new AuthorizationError("Only OWNER or ADMIN can rotate the agency MCP key.", 403);
+  }
+  const { rotateAgencyMcpConnector } = await import("@/lib/mcp/agency-connector");
+  const next = await rotateAgencyMcpConnector(user.orgId, user.id);
+  revalidatePath("/mcp-hub");
+  return { ok: true, connectorKey: next.connectorKey };
 }

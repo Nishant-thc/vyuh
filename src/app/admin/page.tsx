@@ -6,6 +6,8 @@ import { AdminDedupeCard } from "@/components/AdminDedupeCard";
 import { formatRelativeTime } from "@/lib/utils";
 import { CheckCircle2, Flag, Link2, Shield, UserX } from "lucide-react";
 
+export const dynamic = "force-dynamic";
+
 export default async function AdminPage() {
   const user = await getCurrentUser();
   const flags = getFeatureFlags();

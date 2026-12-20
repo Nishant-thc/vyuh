@@ -29,6 +29,17 @@ function seededNoise(seed: number): number {
 }
 
 async function main() {
+  const dbUrl = process.env.DATABASE_URL ?? "";
+  const isRemoteOrProd =
+    process.env.NODE_ENV === "production" ||
+    dbUrl.includes("supabase.com") ||
+    dbUrl.includes("neon.tech");
+  if (isRemoteOrProd && process.env.ALLOW_DESTRUCTIVE_DB !== "1") {
+    throw new Error(
+      "Refusing to run destructive seed against remote/production DB. Set ALLOW_DESTRUCTIVE_DB=1 explicitly if intended."
+    );
+  }
+
   console.log("Seeding O+ Demo Workspace (clearly labelled synthetic data)...");
 
   // Clear existing demo data cleanly

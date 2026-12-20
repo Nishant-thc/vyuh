@@ -765,7 +765,10 @@ export async function executeWeeklySepSummary(
 ) {
   const site = await resolveAuthorizedSite(user, args.siteId);
   const rules = await getClientMcpRules(site.id);
-  const presetDates = resolveDatePreset(args.preset ?? "last_complete_week");
+  const presetDates = resolveDatePreset(
+    args.preset ?? "last_complete_week",
+    rules.weekStartsOn ?? 1
+  );
   const startDate = args.startDate ?? presetDates.startDate;
   const endDate = args.endDate ?? presetDates.endDate;
   const compareStartDate = args.compareStartDate ?? presetDates.compareStartDate;
@@ -1009,6 +1012,12 @@ export async function executeRunLiveRca(
     site: { siteId: site.id, hostname: site.hostname },
     dimension: dim,
     totalEvaluatedRows: dimRes.rowCount,
+    truncated: dimRes.hasMore,
+    ...(dimRes.hasMore
+      ? {
+          truncationWarning: `Evaluated the top 25,000 ${dim} rows by clicks; additional long-tail rows exist beyond 25,000.`,
+        }
+      : {}),
     totals: { current: currTot, previous: prevTot },
     driverSplit,
     gainers,
@@ -1035,7 +1044,10 @@ export async function executeGetPageSpeedMetrics(
     strategies.map(async (strat) => {
       const qs = new URLSearchParams({ url: targetUrl, strategy: strat, category: "performance" });
       if (apiKey) qs.set("key", apiKey);
-      const res = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${qs.toString()}`);
+      const res = await fetch(
+        `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${qs.toString()}`,
+        { signal: AbortSignal.timeout(25_000) }
+      );
       const json = (await res.json()) as {
         lighthouseResult?: {
           categories?: { performance?: { score?: number } };

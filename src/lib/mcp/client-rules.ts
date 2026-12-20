@@ -8,11 +8,11 @@ export interface ClientMcpRules {
   llmChannelName?: string;
   keyEventName?: string;
   mainPages?: string[];
+  weekStartsOn?: number; // 0=Sun .. 6=Sat (e.g., 6 for Sat-Fri SEP weeks, 1 for Mon-Sun)
   updatedAt?: string;
 }
 
-const RULES_GROUP_TYPE = "CLIENT_MCP_RULES";
-const RULES_GROUP_NAME = "__vyuh_mcp_saved_rules__";
+const RULES_PROVIDER = "VYUH_CLIENT_RULES";
 
 export const GOOGLE_SEARCH_UPDATES: Array<{
   date: string;
@@ -46,7 +46,8 @@ export function getLatestFinalGscDate(): { date: string; timezone: string } {
 }
 
 export function resolveDatePreset(
-  preset: "last_complete_week" | "same_week_last_month" | "last_28d" | "last_7d"
+  preset: "last_complete_week" | "same_week_last_month" | "last_28d" | "last_7d",
+  weekStartsOn = 1
 ): {
   startDate: string;
   endDate: string;
@@ -80,27 +81,26 @@ export function resolveDatePreset(
     };
   }
 
-  // Monday-to-Sunday complete week ending on or before latest final GSC date
-  const dayOfWeek = latest.getUTCDay(); // 0=Sun..6=Sat
-  const daysSinceSunday = dayOfWeek === 0 ? 0 : dayOfWeek;
-  const lastSunday = addDays(latest, -daysSinceSunday);
-  const lastMonday = addDays(lastSunday, -6);
+  const weekEndDay = (weekStartsOn + 6) % 7;
+  const dayOfWeek = latest.getUTCDay();
+  const daysSinceWeekEnd = (dayOfWeek - weekEndDay + 7) % 7;
+  const lastWeekEnd = addDays(latest, -daysSinceWeekEnd);
+  const lastWeekStart = addDays(lastWeekEnd, -6);
 
   if (preset === "same_week_last_month") {
     return {
-      startDate: fmt(lastMonday),
-      endDate: fmt(lastSunday),
-      compareStartDate: fmt(addDays(lastMonday, -28)),
-      compareEndDate: fmt(addDays(lastSunday, -28)),
+      startDate: fmt(lastWeekStart),
+      endDate: fmt(lastWeekEnd),
+      compareStartDate: fmt(addDays(lastWeekStart, -28)),
+      compareEndDate: fmt(addDays(lastWeekEnd, -28)),
     };
   }
 
-  // default: last_complete_week (vs prior week)
   return {
-    startDate: fmt(lastMonday),
-    endDate: fmt(lastSunday),
-    compareStartDate: fmt(addDays(lastMonday, -7)),
-    compareEndDate: fmt(addDays(lastSunday, -7)),
+    startDate: fmt(lastWeekStart),
+    endDate: fmt(lastWeekEnd),
+    compareStartDate: fmt(addDays(lastWeekStart, -7)),
+    compareEndDate: fmt(addDays(lastWeekEnd, -7)),
   };
 }
 
@@ -166,12 +166,12 @@ export async function resolveAuthorizedSite(user: AuthContext, identifier: strin
 }
 
 export async function getClientMcpRules(siteId: string): Promise<ClientMcpRules> {
-  const row = await prisma.trackedGroup.findFirst({
-    where: { siteId, groupType: RULES_GROUP_TYPE, name: RULES_GROUP_NAME },
+  const row = await prisma.sourceConnection.findFirst({
+    where: { provider: RULES_PROVIDER, accountEmail: siteId },
   });
   if (!row) return {};
   try {
-    return JSON.parse(row.itemsJson) as ClientMcpRules;
+    return JSON.parse(row.metadataJson) as ClientMcpRules;
   } catch {
     return {};
   }
@@ -183,8 +183,8 @@ export async function saveClientMcpRules(
   rules: ClientMcpRules
 ): Promise<ClientMcpRules> {
   await assertSiteAccess(user, siteId, "edit_rules");
-  const existing = await prisma.trackedGroup.findFirst({
-    where: { siteId, groupType: RULES_GROUP_TYPE, name: RULES_GROUP_NAME },
+  const existing = await prisma.sourceConnection.findFirst({
+    where: { orgId: user.orgId, provider: RULES_PROVIDER, accountEmail: siteId },
   });
   const merged: ClientMcpRules = {
     ...(existing ? await getClientMcpRules(siteId) : {}),
@@ -193,19 +193,20 @@ export async function saveClientMcpRules(
   };
 
   if (existing) {
-    await prisma.trackedGroup.update({
+    await prisma.sourceConnection.update({
       where: { id: existing.id },
-      data: { itemsJson: JSON.stringify(merged) },
+      data: { metadataJson: JSON.stringify(merged) },
     });
   } else {
-    await prisma.trackedGroup.create({
+    await prisma.sourceConnection.create({
       data: {
-        siteId,
-        name: RULES_GROUP_NAME,
-        groupType: RULES_GROUP_TYPE,
-        description: "Saved MCP segment filters (branded regex, blog path, LLM rule, main pages)",
-        itemsJson: JSON.stringify(merged),
-        createdByUserId: user.id,
+        orgId: user.orgId,
+        provider: RULES_PROVIDER,
+        accountEmail: siteId,
+        scopes: "mcp:rules",
+        status: "CONNECTED",
+        tokenEncryptedRef: `rules://${siteId}`,
+        metadataJson: JSON.stringify(merged),
       },
     });
   }

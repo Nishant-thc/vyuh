@@ -7,6 +7,8 @@ import { verifySocialProfileAction } from "@/app/actions";
 import { GbpTrendChart } from "@/components/GbpTrendChart";
 import { GbpReplyWorkflow } from "@/components/GbpReplyWorkflow";
 import { formatNumber } from "@/lib/utils";
+
+export const dynamic = "force-dynamic";
 import {
   AlertCircle,
   AlertTriangle,

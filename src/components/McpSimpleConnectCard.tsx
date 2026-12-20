@@ -1,19 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Copy, Cpu, ExternalLink, ShieldCheck } from "lucide-react";
+import { useState, useTransition } from "react";
+import { Check, Copy, Cpu, ExternalLink, RefreshCw, ShieldCheck } from "lucide-react";
+import { rotateAgencyConnectorAction } from "@/app/actions";
 
 export function McpSimpleConnectCard({
   mcpUrl,
   userEmail,
   authorizedClientsCount,
+  canRotate = false,
 }: {
   mcpUrl: string;
   userEmail: string;
   authorizedClientsCount: number;
+  canRotate?: boolean;
 }) {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [isRotating, startRotate] = useTransition();
 
   const claudeDesktopJson = JSON.stringify(
     { mcpServers: { vyuh: { url: mcpUrl } } },
@@ -63,9 +67,23 @@ export function McpSimpleConnectCard({
               </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" /> Active
-          </span>
+          <div className="flex items-center gap-2">
+            {canRotate && (
+              <button
+                type="button"
+                disabled={isRotating}
+                onClick={() => startRotate(async () => { await rotateAgencyConnectorAction(); })}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
+                title="Invalidate current connector key and issue a new one"
+              >
+                <RefreshCw className={`h-3 w-3 ${isRotating ? "animate-spin" : ""}`} />
+                {isRotating ? "Rotating..." : "Rotate Key"}
+              </button>
+            )}
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" /> Active
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 bg-slate-950 text-slate-100 rounded-lg px-4 py-3 font-mono text-xs">

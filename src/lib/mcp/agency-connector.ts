@@ -27,79 +27,92 @@ function generateAgencyConnectorKey(): string {
   return `vyuh_${crypto.randomBytes(24).toString("hex")}`;
 }
 
+const inFlightCreate = new Map<string, Promise<AgencyMcpConnectorInfo>>();
+
 /**
  * Returns the active unique MCP connector key for an agency (Organisation),
- * creating one automatically on first access.
- * Stored encrypted in SourceConnection (zero schema migration required).
+ * creating one automatically on first access (single-flight per orgId to avoid duplicates).
  */
 export async function getOrCreateAgencyMcpConnector(
   orgId: string
 ): Promise<AgencyMcpConnectorInfo> {
-  const [org, clientCount, existing] = await Promise.all([
-    prisma.organisation.findUniqueOrThrow({ where: { id: orgId } }),
-    prisma.client.count({ where: { orgId } }),
-    prisma.sourceConnection.findFirst({
-      where: {
-        orgId,
-        provider: AGENCY_MCP_PROVIDER,
-        status: "CONNECTED",
-      },
-      orderBy: { updatedAt: "desc" },
-    }),
-  ]);
+  const pending = inFlightCreate.get(orgId);
+  if (pending) return pending;
 
-  if (existing?.encryptedCredentials) {
-    try {
-      const parsed = JSON.parse(decryptSecret(existing.encryptedCredentials)) as {
-        connectorKey?: string;
-      };
-      if (parsed.connectorKey) {
-        return {
-          connectionId: existing.id,
-          orgId: org.id,
+  const task = (async () => {
+    const [org, clientCount, existing] = await Promise.all([
+      prisma.organisation.findUniqueOrThrow({ where: { id: orgId } }),
+      prisma.client.count({ where: { orgId } }),
+      prisma.sourceConnection.findFirst({
+        where: {
+          orgId,
+          provider: AGENCY_MCP_PROVIDER,
+          status: "CONNECTED",
+        },
+        orderBy: { updatedAt: "desc" },
+      }),
+    ]);
+
+    if (existing?.encryptedCredentials) {
+      try {
+        const parsed = JSON.parse(decryptSecret(existing.encryptedCredentials)) as {
+          connectorKey?: string;
+        };
+        if (parsed.connectorKey) {
+          return {
+            connectionId: existing.id,
+            orgId: org.id,
+            orgName: org.name,
+            orgSlug: org.slug,
+            connectorKey: parsed.connectorKey,
+            clientCount,
+            lastUsedAt: existing.lastSuccessAt?.toISOString() ?? null,
+            createdAt: existing.createdAt.toISOString(),
+          };
+        }
+      } catch {
+        // Fall through and issue a fresh key if decryption fails
+      }
+    }
+
+    const connectorKey = generateAgencyConnectorKey();
+    const keyHash = sha256Hex(connectorKey);
+
+    const created = await prisma.sourceConnection.create({
+      data: {
+        orgId: org.id,
+        provider: AGENCY_MCP_PROVIDER,
+        accountEmail: `${org.slug}@agency-mcp.vyuh`,
+        scopes: "agency:all mcp:read mcp:propose",
+        status: "CONNECTED",
+        tokenEncryptedRef: keyHash,
+        encryptedCredentials: encryptSecret(JSON.stringify({ connectorKey })),
+        metadataJson: JSON.stringify({
           orgName: org.name,
           orgSlug: org.slug,
-          connectorKey: parsed.connectorKey,
-          clientCount,
-          lastUsedAt: existing.lastSuccessAt?.toISOString() ?? null,
-          createdAt: existing.createdAt.toISOString(),
-        };
-      }
-    } catch {
-      // Fall through and issue a fresh key if decryption fails
-    }
-  }
+          keyPrefix: `${connectorKey.slice(0, 13)}...`,
+        }),
+      },
+    });
 
-  const connectorKey = generateAgencyConnectorKey();
-  const keyHash = sha256Hex(connectorKey);
-
-  const created = await prisma.sourceConnection.create({
-    data: {
+    return {
+      connectionId: created.id,
       orgId: org.id,
-      provider: AGENCY_MCP_PROVIDER,
-      accountEmail: `${org.slug}@agency-mcp.vyuh`,
-      scopes: "agency:all mcp:read mcp:propose",
-      status: "CONNECTED",
-      tokenEncryptedRef: keyHash,
-      encryptedCredentials: encryptSecret(JSON.stringify({ connectorKey })),
-      metadataJson: JSON.stringify({
-        orgName: org.name,
-        orgSlug: org.slug,
-        keyPrefix: `${connectorKey.slice(0, 13)}...`,
-      }),
-    },
-  });
+      orgName: org.name,
+      orgSlug: org.slug,
+      connectorKey,
+      clientCount,
+      lastUsedAt: null,
+      createdAt: created.createdAt.toISOString(),
+    };
+  })();
 
-  return {
-    connectionId: created.id,
-    orgId: org.id,
-    orgName: org.name,
-    orgSlug: org.slug,
-    connectorKey,
-    clientCount,
-    lastUsedAt: null,
-    createdAt: created.createdAt.toISOString(),
-  };
+  inFlightCreate.set(orgId, task);
+  try {
+    return await task;
+  } finally {
+    inFlightCreate.delete(orgId);
+  }
 }
 
 /**

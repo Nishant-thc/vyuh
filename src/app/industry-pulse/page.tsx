@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getIndustryAndCrossClientPulse } from "@/lib/semantic/industry-intelligence";
+
+export const dynamic = "force-dynamic";
 import {
   formatDeltaPercent,
   formatNumber,

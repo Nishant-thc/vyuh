@@ -186,7 +186,7 @@ export async function listSiteTrackedGroups(
   const win = await resolveSiteDateWindow(siteId, safeDays);
 
   const groups = await prisma.trackedGroup.findMany({
-    where: { siteId },
+    where: { siteId, groupType: { in: ["KEYWORD_GROUP", "PAGE_GROUP"] } },
     orderBy: { createdAt: "desc" },
   });
 

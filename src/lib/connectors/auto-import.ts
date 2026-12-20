@@ -18,7 +18,11 @@ export async function autoImportGoogleSitesForOrg(
   gscSites: DiscoveredGscProperty[],
   ga4Properties: DiscoveredGa4Property[]
 ): Promise<{ createdCount: number; skippedCount: number }> {
-  const verifiedGsc = gscSites.filter((s) => s.permissionLevel !== "siteUnverifiedUser");
+  const verifiedGsc = gscSites.filter(
+    (s) =>
+      s.permissionLevel !== "siteUnverifiedUser" &&
+      !s.siteUrl.startsWith("sc-creator-profile:")
+  );
   if (verifiedGsc.length === 0) return { createdCount: 0, skippedCount: 0 };
 
   const existingSites = await prisma.site.findMany({
@@ -27,11 +31,7 @@ export async function autoImportGoogleSitesForOrg(
   });
 
   const existingProps = new Set(existingSites.map((s) => s.gscProperty.toLowerCase()));
-  const strongHosts = new Set(
-    existingSites
-      .filter((s) => s.gscProperty.startsWith("https://") || s.gscProperty.startsWith("sc-domain:"))
-      .map((s) => normalizeHostname(s.hostname))
-  );
+  const existingHosts = new Set(existingSites.map((s) => normalizeHostname(s.hostname)));
 
   const matched = autoMatchGoogleProperties(verifiedGsc, ga4Properties);
   let createdCount = 0;
@@ -39,13 +39,8 @@ export async function autoImportGoogleSitesForOrg(
 
   for (const item of matched) {
     const propLower = item.gscSiteUrl.toLowerCase();
-    const isHttpOnly = propLower.startsWith("http://");
 
-    if (existingProps.has(propLower)) {
-      skippedCount++;
-      continue;
-    }
-    if (isHttpOnly && strongHosts.has(item.hostname)) {
+    if (existingProps.has(propLower) || existingHosts.has(item.hostname)) {
       skippedCount++;
       continue;
     }
@@ -72,7 +67,7 @@ export async function autoImportGoogleSitesForOrg(
     });
 
     existingProps.add(propLower);
-    if (!isHttpOnly) strongHosts.add(item.hostname);
+    existingHosts.add(item.hostname);
     createdCount++;
   }
 
