@@ -401,11 +401,14 @@ export async function detectAndPersistSiteOpportunities(
       cur.keyEvents += lp.keyEvents;
       lpAgg.set(lp.pagePath, cur);
     }
-    const lowConvPages = Array.from(lpAgg.entries())
-      .map(([path, v]) => ({ path, ...v }))
-      .filter((p) => p.sessions >= 25 && p.keyEvents === 0)
-      .sort((a, b) => b.sessions - a.sessions)
-      .slice(0, 6);
+    const siteHasKeyEvents = Array.from(lpAgg.values()).some((v) => v.keyEvents > 0);
+    const lowConvPages = siteHasKeyEvents
+      ? Array.from(lpAgg.entries())
+          .map(([path, v]) => ({ path, ...v }))
+          .filter((p) => p.sessions >= 25 && p.keyEvents === 0)
+          .sort((a, b) => b.sessions - a.sessions)
+          .slice(0, 6)
+      : [];
 
     if (lowConvPages.length > 0) {
       const totalSess = lowConvPages.reduce((s, p) => s + p.sessions, 0);
