@@ -551,7 +551,7 @@ export function V4SearchTab({
 
               <div className="mt-4 pt-2 border-t border-[#E7E3DA]">
                 <Link
-                  href={`/sites/${siteId}/insights`}
+                  href={`/sites/${siteId}/insights?days=${days}`}
                   className="font-mono-label text-[11px] text-[#3B6FD8] hover:underline"
                 >
                   Open playbook →

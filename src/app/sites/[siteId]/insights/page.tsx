@@ -80,7 +80,12 @@ export default async function SiteInsightsPage({
     };
   });
 
-  const items: V4OpportunityItem[] = [...ruleFindings, ...oppItems];
+  const items: V4OpportunityItem[] = [...ruleFindings, ...oppItems].map((it) => ({
+    ...it,
+    href: it.href.includes("days=")
+      ? it.href
+      : `${it.href}${it.href.includes("?") ? "&" : "?"}days=${days}`,
+  }));
   const aiReads = bundle.fourTool.cloudflare.metrics.aiBotRequests;
   const aiYield = aiReads > 0 ? ((bundle.aiVisitorsTotal / aiReads) * 1000).toFixed(1) : "0.0";
   const orgSess =

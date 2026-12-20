@@ -48,17 +48,21 @@ export function ClientTopBar({
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  const currentDays = Number(searchParams.get("days") ?? days);
+  const currentCompare = searchParams.get("compare") ?? "prev";
+  const tabQuery = currentDays !== 28 ? `?days=${currentDays}` : "";
+
   const tabs = [
-    { href: `/sites/${siteId}`, label: "Overview", exact: true },
-    { href: `/sites/${siteId}/gsc`, label: "Search" },
-    { href: `/sites/${siteId}/ga4`, label: "Analytics" },
-    { href: `/sites/${siteId}/bing`, label: "Bing" },
-    { href: `/sites/${siteId}/crawlers`, label: "Crawlers" },
-    { href: `/sites/${siteId}/ai`, label: "AI" },
-    { href: `/sites/${siteId}/keywords`, label: "Keywords & Prompts" },
-    { href: `/sites/${siteId}/insights`, label: "Insights" },
-    { href: `/sites/${siteId}/reports`, label: "Reports" },
-    { href: `/sites/${siteId}/settings`, label: "Settings" },
+    { href: `/sites/${siteId}${tabQuery}`, label: "Overview", exact: true },
+    { href: `/sites/${siteId}/gsc${tabQuery}`, label: "Search" },
+    { href: `/sites/${siteId}/ga4${tabQuery}`, label: "Analytics" },
+    { href: `/sites/${siteId}/bing${tabQuery}`, label: "Bing" },
+    { href: `/sites/${siteId}/crawlers${tabQuery}`, label: "Crawlers" },
+    { href: `/sites/${siteId}/ai${tabQuery}`, label: "AI" },
+    { href: `/sites/${siteId}/keywords${tabQuery}`, label: "Keywords & Prompts" },
+    { href: `/sites/${siteId}/insights${tabQuery}`, label: "Insights" },
+    { href: `/sites/${siteId}/reports${tabQuery}`, label: "Reports" },
+    { href: `/sites/${siteId}/settings${tabQuery}`, label: "Settings" },
   ];
 
   const isTabActive = (href: string, exact?: boolean) => {
@@ -73,9 +77,6 @@ export function ClientTopBar({
       : health === "amber"
         ? "bg-[#C98A12]"
         : "bg-[#D9442B]";
-
-  const currentDays = Number(searchParams.get("days") ?? days);
-  const currentCompare = searchParams.get("compare") ?? "prev";
 
   const updateParam = (key: string, val: string) => {
     const params = new URLSearchParams(searchParams.toString());
