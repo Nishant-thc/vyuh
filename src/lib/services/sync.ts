@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
+import { getClientMcpRules } from "@/lib/mcp/client-rules";
 import {
   assignKeywordBucket,
   classifyBrandedQuery,
@@ -52,6 +53,15 @@ export async function ingestGscSiteBatch(params: {
   });
 
   const brandedTerms = JSON.parse(site.client.brandedTermsJson) as string[];
+  const savedRules = await getClientMcpRules(site.id).catch(() => ({} as { brandedRegex?: string }));
+  let savedBrandedRe: RegExp | null = null;
+  if (savedRules.brandedRegex) {
+    try {
+      savedBrandedRe = new RegExp(savedRules.brandedRegex, "i");
+    } catch {
+      savedBrandedRe = null;
+    }
+  }
   const buckets: BucketRuleDef[] = site.client.keywordBuckets.map((b) => ({
     id: b.id,
     name: b.name,
@@ -100,7 +110,9 @@ export async function ingestGscSiteBatch(params: {
           clicks: q.clicks,
           impressions: q.impressions,
           positionSum: q.positionSum,
-          isBranded: classifyBrandedQuery(q.query, brandedTerms),
+          isBranded:
+            classifyBrandedQuery(q.query, brandedTerms) ||
+            Boolean(savedBrandedRe?.test(q.query)),
           bucketName: assignKeywordBucket(q.query, buckets),
           isProvisional: q.isProvisional,
         }));

@@ -325,7 +325,13 @@ export async function getV4ClientBundle(
     ? sources.filter((s) => s.connected).map((s) => ({ label: s.label, lastSync: s.lastUpdate }))
     : [];
 
-  const periodLine = `${win.currentStart} to ${win.currentEnd} vs ${win.previousStart} to ${win.previousEnd} · GSC final to ${overview.provenance.dateRange.split(" to ")[1] ?? win.currentEnd}${ga4Connected ? ` · GA4 to ${lastSyncIso ?? win.currentEnd}` : ""}${bingConnected ? ` · Bing to ${lastSyncIso ?? win.currentEnd}` : ""}${cfConnected ? ` · Cloudflare to ${lastSyncIso ?? win.currentEnd}` : ""}`;
+  const queryVisibleClicks =
+    overview.brandedSplit.branded.clicks + overview.brandedSplit.nonBranded.clicks;
+  const queryCoveragePct =
+    overview.current.clicks > 0
+      ? Math.min(100, Math.round((queryVisibleClicks / overview.current.clicks) * 100))
+      : 100;
+  const periodLine = `${win.currentStart} to ${win.currentEnd} vs ${win.previousStart} to ${win.previousEnd} · GSC final (PT) to ${overview.provenance.dateRange.split(" to ")[1] ?? win.currentEnd} · ${queryCoveragePct}% query clicks covered${ga4Connected ? ` · GA4 to ${lastSyncIso ?? win.currentEnd}` : ""}${bingConnected ? ` · Bing to ${lastSyncIso ?? win.currentEnd}` : ""}${cfConnected ? ` · Cloudflare to ${lastSyncIso ?? win.currentEnd}` : ""}`;
 
   // Composite Visibility Scores (SEO / AEO / GEO out of 100)
   const top10Share =

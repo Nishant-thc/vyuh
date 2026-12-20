@@ -329,13 +329,13 @@ export async function syncLiveGscForSite(params: {
         url,
         accessToken,
         { startDate, endDate, dimensions: ["date", "query"], dataState: "all" },
-        days > 60 ? 50_000 : 25_000
+        days > 90 ? 100_000 : 75_000
       ),
       fetchGscPaginated(
         url,
         accessToken,
         { startDate, endDate, dimensions: ["date", "page"], dataState: "all" },
-        days > 60 ? 25_000 : 10_000
+        days > 90 ? 50_000 : 35_000
       ),
       fetchGscPaginated(
         url,
@@ -605,12 +605,13 @@ export async function syncLiveGa4ForSite(params: {
       if (!date) return null;
       const channel = row.dimensionValues[1]?.value || "Unassigned";
       const sourceMedium = row.dimensionValues[2]?.value || "(direct) / (none)";
-      const isAiReferral = AI_REFERRER_RE.test(sourceMedium);
+      const isAiReferral =
+        AI_REFERRER_RE.test(sourceMedium) || /ai assistant|ai referral/i.test(channel);
       const m = row.metricValues.map((v) => Number(v.value) || 0);
       return {
         siteId: params.siteId,
         date,
-        channel: isAiReferral ? "AI Referral" : channel,
+        channel,
         sourceMedium,
         isAiReferral,
         sessions: Math.round(m[0]),
