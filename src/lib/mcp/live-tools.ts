@@ -602,8 +602,39 @@ export async function executeGa4LiveReport(
   const rows = (call.result.rows ?? []).map(mapRow);
   const totals = (call.result.totals ?? []).map(mapRow);
   const totalRows = call.result.rowCount ?? rows.length;
-  const hasMore = offset + rows.length < totalRows;
-  const nextOffset = hasMore ? offset + rows.length : null;
+  const effectiveReturned = hasCompare ? Math.ceil(rows.length / 2) : rows.length;
+  const hasMore = offset + effectiveReturned < totalRows;
+  const nextOffset = hasMore ? offset + effectiveReturned : null;
+
+  let comparison: Array<Record<string, unknown>> | undefined;
+  if (hasCompare) {
+    const keyDims = dimNames.filter((d) => d !== "dateRange");
+    const paired = new Map<
+      string,
+      { dimensions: Record<string, string | number>; current: Record<string, number>; previous: Record<string, number> }
+    >();
+    for (const r of rows) {
+      const dr = String(r.dateRange ?? "current");
+      const key = keyDims.map((d) => String(r[d] ?? "")).join(" | ");
+      let entry = paired.get(key);
+      if (!entry) {
+        const dims: Record<string, string | number> = {};
+        for (const d of keyDims) dims[d] = r[d] ?? "";
+        entry = { dimensions: dims, current: {}, previous: {} };
+        paired.set(key, entry);
+      }
+      const target = dr === "previous" ? entry.previous : entry.current;
+      for (const m of metNames) target[m] = Number(r[m] ?? 0);
+    }
+    comparison = Array.from(paired.values()).map((e) => {
+      const delta: Record<string, number> = {};
+      for (const m of metNames) {
+        delta[m] = Number(((e.current[m] ?? 0) - (e.previous[m] ?? 0)).toFixed(2));
+      }
+      return { ...e.dimensions, current: e.current, previous: e.previous, delta };
+    });
+  }
+
   const meta = call.result.metadata;
   const samplingWarning =
     meta?.samplingMetadatas && meta.samplingMetadatas.length > 0
@@ -630,6 +661,7 @@ export async function executeGa4LiveReport(
     thresholdingApplied: Boolean(meta?.subjectToThresholding),
     ...(args.includeQuota ? { propertyQuota: call.result.propertyQuota ?? null } : {}),
     totals: totals.length === 1 ? totals[0] : totals,
+    ...(comparison ? { comparison } : {}),
     offset,
     totalRows,
     rowCount: rows.length,
