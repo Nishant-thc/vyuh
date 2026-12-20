@@ -37,6 +37,20 @@ function assertUrlMatchesSite(rawUrl: string, siteHostname: string): string {
   return parsed.toString();
 }
 
+function parseJsonIfString<T>(val: unknown): T | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    try {
+      return JSON.parse(trimmed) as T;
+    } catch {
+      throw new Error(`Invalid JSON string parameter: ${trimmed.slice(0, 120)}`);
+    }
+  }
+  return val as T;
+}
+
 function normalizeUrlPath(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.startsWith("http") ? rawUrl : `https://example.com${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`);
@@ -74,8 +88,9 @@ export async function executeGscLiveQuery(
   const startRow = Math.max(0, Number(args.startRow ?? 0));
   const dimensions = args.dimensions ?? [];
 
-  let filterGroups = Array.isArray(args.dimensionFilterGroups)
-    ? [...args.dimensionFilterGroups]
+  const parsedFilterGroups = parseJsonIfString<unknown[]>(args.dimensionFilterGroups);
+  let filterGroups = Array.isArray(parsedFilterGroups)
+    ? [...parsedFilterGroups]
     : [];
 
   if (args.savedFilter) {
@@ -486,31 +501,35 @@ export async function executeGa4LiveReport(
     : [{ startDate: args.startDate, endDate: args.endDate }];
 
   let ga4DimensionFilter: Record<string, unknown> | undefined;
-  if (args.dimensionFilter) {
-    const df = args.dimensionFilter as Record<string, unknown>;
-    if ("fieldName" in df && typeof df.fieldName === "string") {
+  const parsedDf = parseJsonIfString<Record<string, unknown>>(args.dimensionFilter);
+  if (parsedDf && typeof parsedDf === "object") {
+    if ("fieldName" in parsedDf && typeof parsedDf.fieldName === "string") {
       ga4DimensionFilter = {
         filter: {
-          fieldName: df.fieldName,
+          fieldName: parsedDf.fieldName,
           stringFilter: {
-            matchType: (df.matchType as string) ?? "CONTAINS",
-            value: String(df.value ?? ""),
-            caseSensitive: Boolean(df.caseSensitive),
+            matchType: (parsedDf.matchType as string) ?? "CONTAINS",
+            value: String(parsedDf.value ?? ""),
+            caseSensitive: Boolean(parsedDf.caseSensitive),
           },
         },
       };
     } else {
-      ga4DimensionFilter = df;
+      ga4DimensionFilter = parsedDf;
     }
   }
 
-  const ga4OrderBys = Array.isArray(args.orderBys)
-    ? args.orderBys
-    : args.orderBy?.fieldName
+  const parsedMf = parseJsonIfString<Record<string, unknown>>(args.metricFilter);
+  const parsedOrderBys = parseJsonIfString<unknown[]>(args.orderBys);
+  const parsedOrderBy = parseJsonIfString<{ fieldName?: string; type?: "metric" | "dimension"; desc?: boolean }>(args.orderBy);
+
+  const ga4OrderBys = Array.isArray(parsedOrderBys)
+    ? parsedOrderBys
+    : parsedOrderBy?.fieldName
       ? [
-          args.orderBy.type === "dimension"
-            ? { dimension: { dimensionName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? false }
-            : { metric: { metricName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? true },
+          parsedOrderBy.type === "dimension"
+            ? { dimension: { dimensionName: parsedOrderBy.fieldName }, desc: parsedOrderBy.desc ?? false }
+            : { metric: { metricName: parsedOrderBy.fieldName }, desc: parsedOrderBy.desc ?? true },
         ]
       : undefined;
 
@@ -529,7 +548,7 @@ export async function executeGa4LiveReport(
           dimensions: args.dimensions.map((name) => ({ name })),
           metrics: args.metrics.map((name) => ({ name })),
           ...(ga4DimensionFilter ? { dimensionFilter: ga4DimensionFilter } : {}),
-          ...(args.metricFilter ? { metricFilter: args.metricFilter } : {}),
+          ...(parsedMf ? { metricFilter: parsedMf } : {}),
           ...(ga4OrderBys ? { orderBys: ga4OrderBys } : {}),
           ...(args.includeTotals !== false ? { metricAggregations: ["TOTAL"] } : {}),
           limit,

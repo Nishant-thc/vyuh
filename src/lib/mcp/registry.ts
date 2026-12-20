@@ -579,11 +579,22 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         dimensionFilter: {
           type: "object",
           description: "Simple { fieldName, matchType, value } OR full GA4 FilterExpression (andGroup/orGroup/inListFilter)",
+          properties: {
+            fieldName: { type: "string" },
+            matchType: { type: "string", enum: ["EXACT", "BEGINS_WITH", "ENDS_WITH", "CONTAINS", "FULL_REGEXP", "PARTIAL_REGEXP"] },
+            value: { type: "string" },
+            caseSensitive: { type: "boolean" },
+          },
         },
         metricFilter: { type: "object", description: "Optional GA4 metricFilter expression" },
         orderBy: {
           type: "object",
           description: "Optional sort: { fieldName, type?: 'metric'|'dimension', desc?: boolean }",
+          properties: {
+            fieldName: { type: "string" },
+            type: { type: "string", enum: ["metric", "dimension"] },
+            desc: { type: "boolean" },
+          },
         },
         orderBys: { type: "array", items: { type: "object" }, description: "Optional raw GA4 orderBys array" },
         limit: { type: "number", description: "Default 200 (max 10000)" },
