@@ -69,11 +69,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Account & portfolio",
     accessMode: "READ_ONLY",
     description:
-      "List all clients, sites, sync health and headline 28-day GSC performance authorized for the authenticated O+ user.",
+      "List clients, sites, sync health and headline 28-day GSC performance authorized for the authenticated O+ user. Pass `search` (client name or domain) or `limit` to avoid returning every site.",
     inputSchema: {
       type: "object",
       properties: {
         days: { type: "number", description: "Lookback window in days (7, 28, 90). Default 28." },
+        search: { type: "string", description: "Optional filter matching clientName or hostname (case-insensitive)." },
+        limit: { type: "number", description: "Optional max number of sites to return." },
       },
     },
   },
@@ -416,6 +418,14 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           description: "Optional authorized O+ client ID for client-level source connectivity.",
         },
+        search: {
+          type: "string",
+          description: "Optional filter matching clientName or hostname in the returned sites list.",
+        },
+        summaryOnly: {
+          type: "boolean",
+          description: "When true, omits the per-site connectivity array to minimize token usage.",
+        },
       },
     },
   },
@@ -503,7 +513,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         dataState: { type: "string", enum: ["final", "all"] },
         aggregationType: { type: "string", enum: ["auto", "byPage", "byProperty"] },
         dimensionFilterGroups: { type: "array", items: { type: "object" } },
-        rowLimit: { type: "number", description: "1 to 25000 (default 1000)" },
+        rowLimit: { type: "number", description: "1 to 25000 (default 1000; up to 5000 returned per page)" },
+        startRow: { type: "number", description: "0-based pagination offset (pass nextStartRow from previous response)" },
       },
     },
   },
@@ -543,7 +554,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     group: "Google Analytics 4 (Live API Parity)",
     accessMode: "READ_ONLY",
     description:
-      "Run a live Google Analytics 4 Data API runReport query with any compatible dimensions and metrics (e.g. sessionDefaultChannelGroup, landingPagePlusQueryString, sessions, activeUsers, keyEvents, totalRevenue) plus sampling/thresholding metadata and quota.",
+      "Run a live Google Analytics 4 Data API runReport query with filtering, sorting, pagination, and optional period comparison.",
     inputSchema: {
       type: "object",
       required: ["siteId", "startDate", "endDate", "dimensions", "metrics"],
@@ -551,9 +562,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         siteId: { type: "string" },
         startDate: { type: "string", description: "YYYY-MM-DD or NdaysAgo" },
         endDate: { type: "string", description: "YYYY-MM-DD or today/yesterday" },
+        compareStartDate: { type: "string", description: "Optional comparison start date (YYYY-MM-DD or NdaysAgo)" },
+        compareEndDate: { type: "string", description: "Optional comparison end date (YYYY-MM-DD or NdaysAgo)" },
         dimensions: { type: "array", items: { type: "string" } },
         metrics: { type: "array", items: { type: "string" } },
+        dimensionFilter: {
+          type: "object",
+          description: "Optional string filter: { fieldName, matchType?: 'EXACT'|'CONTAINS'|'BEGINS_WITH'|'ENDS_WITH'|'FULL_REGEXP'|'PARTIAL_REGEXP', value, caseSensitive?: boolean }",
+        },
+        orderBy: {
+          type: "object",
+          description: "Optional sort: { fieldName, type?: 'metric'|'dimension', desc?: boolean }",
+        },
         limit: { type: "number", description: "Default 200 (max 10000)" },
+        offset: { type: "number", description: "0-based pagination offset (pass nextOffset from previous response)" },
+        includeQuota: { type: "boolean", description: "Include raw GA4 propertyQuota block (default false to save tokens)" },
       },
     },
   },
@@ -763,11 +786,26 @@ export async function executeMcpTool(
     case "list_authorized_clients": {
       const portfolio = await getPortfolioSummary(user, { days, includeProvisional: false });
       dateRange = portfolio.provenance.dateRange;
+      const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
+      const limitArg = typeof args.limit === "number" && args.limit > 0 ? Math.floor(args.limit) : null;
+      let filteredSites = portfolio.sites;
+      if (search) {
+        filteredSites = filteredSites.filter(
+          (s) =>
+            s.clientName.toLowerCase().includes(search) ||
+            s.hostname.toLowerCase().includes(search)
+        );
+      }
+      if (limitArg) {
+        filteredSites = filteredSites.slice(0, limitArg);
+      }
       result = {
         authorizedUser: { email: user.email, role: user.role },
         provenance: portfolio.provenance,
         totals: portfolio.totals,
-        sites: portfolio.sites.map((s) => ({
+        totalAuthorizedCount: portfolio.sites.length,
+        returnedCount: filteredSites.length,
+        sites: filteredSites.map((s) => ({
           siteId: s.siteId,
           clientId: s.clientId,
           clientName: s.clientName,
@@ -1150,11 +1188,27 @@ export async function executeMcpTool(
         clientId = access.clientId;
       }
       dateRange = "Live connectivity check";
-      result = await getConnectivityStatus(user, {
+      const report = await getConnectivityStatus(user, {
         scope: scopeArg,
         siteId,
         clientId,
       });
+      const search = typeof args.search === "string" ? args.search.trim().toLowerCase() : "";
+      const summaryOnly = Boolean(args.summaryOnly);
+      if (summaryOnly) {
+        result = { ...report, clientSites: [], sitesOmitted: report.clientSites?.length ?? 0 };
+      } else if (search) {
+        result = {
+          ...report,
+          clientSites: (report.clientSites ?? []).filter(
+            (s) =>
+              s.clientName.toLowerCase().includes(search) ||
+              s.hostname.toLowerCase().includes(search)
+          ),
+        };
+      } else {
+        result = report;
+      }
       break;
     }
 

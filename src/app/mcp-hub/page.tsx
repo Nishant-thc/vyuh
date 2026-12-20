@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
+import { getOrCreateAgencyMcpConnector } from "@/lib/mcp/agency-connector";
 import { getConnectivityStatus } from "@/lib/semantic/connectivity";
 import { McpSimpleConnectCard } from "@/components/McpSimpleConnectCard";
 import { McpPlayground } from "@/components/McpPlayground";
@@ -15,10 +16,10 @@ export default async function McpHubPage() {
   const host = h.get("x-forwarded-host") ?? h.get("host");
   const proto = h.get("x-forwarded-proto") ?? (host?.includes("localhost") ? "http" : "https");
   const baseUrl = (
-    host ? `${proto}://${host}` : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh.vercel.app"
+    host ? `${proto}://${host}` : process.env.NEXT_PUBLIC_APP_URL ?? "https://vyuh-sigma.vercel.app"
   ).replace(/\/+$/, "");
 
-  const [authorizedSites, initialConnectivity] = await Promise.all([
+  const [authorizedSites, initialConnectivity, agencyConnector] = await Promise.all([
     user.status === "ACTIVE" && user.authorizedClientIds.length > 0
       ? prisma.site.findMany({
           where: { clientId: { in: user.authorizedClientIds } },
@@ -29,7 +30,14 @@ export default async function McpHubPage() {
     user.status === "ACTIVE"
       ? getConnectivityStatus(user, { scope: "auto", probeNetwork: false }).catch(() => null)
       : Promise.resolve(null),
+    user.status === "ACTIVE"
+      ? getOrCreateAgencyMcpConnector(user.orgId).catch(() => null)
+      : Promise.resolve(null),
   ]);
+
+  const mcpEndpointUrl = agencyConnector
+    ? `${baseUrl}/api/mcp/${agencyConnector.connectorKey}`
+    : `${baseUrl}/mcp`;
 
   return (
     <div className="space-y-6">
@@ -60,7 +68,7 @@ export default async function McpHubPage() {
       )}
 
       <McpSimpleConnectCard
-        mcpUrl={`${baseUrl}/mcp`}
+        mcpUrl={mcpEndpointUrl}
         userEmail={user.email}
         authorizedClientsCount={user.authorizedClientIds.length}
       />

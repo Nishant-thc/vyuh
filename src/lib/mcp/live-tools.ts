@@ -42,6 +42,7 @@ export async function executeGscLiveQuery(
     aggregationType?: "auto" | "byPage" | "byProperty";
     dimensionFilterGroups?: unknown[];
     rowLimit?: number;
+    startRow?: number;
   }
 ) {
   await assertSiteAccess(user, args.siteId, "view_analytics");
@@ -49,7 +50,9 @@ export async function executeGscLiveQuery(
   const encodedProp = encodeURIComponent(site.gscProperty);
   const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedProp}/searchAnalytics/query`;
 
-  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 25)));
+  const MAX_RETURN_ROWS = 5_000;
+  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 1000)));
+  const startRow = Math.max(0, Number(args.startRow ?? 0));
   const baseBody = {
     dimensions: args.dimensions ?? [],
     searchType: args.searchType ?? "web",
@@ -57,6 +60,7 @@ export async function executeGscLiveQuery(
     aggregationType: args.aggregationType ?? "auto",
     ...(args.dimensionFilterGroups ? { dimensionFilterGroups: args.dimensionFilterGroups } : {}),
     rowLimit,
+    ...(startRow > 0 ? { startRow } : {}),
   };
 
   async function runSingle(startDate: string, endDate: string) {
@@ -132,13 +136,28 @@ export async function executeGscLiveQuery(
       },
     }));
 
+    const allCompared = [...comparedRows, ...lostRows];
+    const comparisonTruncated = allCompared.length > MAX_RETURN_ROWS;
     comparison = {
       compareRange: `${args.compareStartDate} to ${args.compareEndDate}`,
       matchedOrNewCount: comparedRows.length,
       lostCount: lostRows.length,
-      rows: [...comparedRows, ...lostRows].slice(0, 500),
+      totalComparedCount: allCompared.length,
+      returnedCount: Math.min(allCompared.length, MAX_RETURN_ROWS),
+      truncated: comparisonTruncated,
+      rows: allCompared.slice(0, MAX_RETURN_ROWS),
     };
   }
+
+  const returnedRows = currentRows.slice(0, MAX_RETURN_ROWS);
+  const truncated = currentRows.length > MAX_RETURN_ROWS;
+  const hasMore = truncated || currentRows.length >= rowLimit;
+  const nextStartRow = hasMore ? startRow + returnedRows.length : null;
+  const warning = truncated
+    ? `Returned ${returnedRows.length} of ${currentRows.length} fetched rows (per-page cap ${MAX_RETURN_ROWS}). Pass startRow=${nextStartRow} and rowLimit=${MAX_RETURN_ROWS} to page through the remaining rows.`
+    : currentRows.length >= rowLimit
+      ? `GSC returned the full requested rowLimit (${rowLimit}). More rows may exist; pass startRow=${nextStartRow} to fetch the next page.`
+      : undefined;
 
   return {
     provenance: {
@@ -150,8 +169,14 @@ export async function executeGscLiveQuery(
       failoverUsed: currentCall.failoverCount > 0,
       authorizedMember: user.email,
     },
+    startRow,
     rowCount: currentRows.length,
-    rows: currentRows.slice(0, 500),
+    returnedCount: returnedRows.length,
+    truncated,
+    hasMore,
+    nextStartRow,
+    ...(warning ? { warning } : {}),
+    rows: returnedRows,
     comparison,
   };
 }
@@ -278,9 +303,24 @@ export async function executeGa4LiveReport(
     siteId: string;
     startDate: string;
     endDate: string;
+    compareStartDate?: string;
+    compareEndDate?: string;
     dimensions: string[];
     metrics: string[];
+    dimensionFilter?: {
+      fieldName: string;
+      matchType?: "EXACT" | "BEGINS_WITH" | "ENDS_WITH" | "CONTAINS" | "FULL_REGEXP" | "PARTIAL_REGEXP";
+      value: string;
+      caseSensitive?: boolean;
+    };
+    orderBy?: {
+      fieldName: string;
+      type?: "metric" | "dimension";
+      desc?: boolean;
+    };
     limit?: number;
+    offset?: number;
+    includeQuota?: boolean;
   }
 ) {
   await assertSiteAccess(user, args.siteId, "view_analytics");
@@ -291,6 +331,37 @@ export async function executeGa4LiveReport(
   const propId = site.ga4Property.startsWith("properties/")
     ? site.ga4Property
     : `properties/${site.ga4Property}`;
+
+  const limit = Math.min(10_000, Math.max(1, Number(args.limit ?? 200)));
+  const offset = Math.max(0, Number(args.offset ?? 0));
+  const hasCompare = Boolean(args.compareStartDate && args.compareEndDate);
+  const dateRanges = hasCompare
+    ? [
+        { startDate: args.startDate, endDate: args.endDate, name: "current" },
+        { startDate: args.compareStartDate!, endDate: args.compareEndDate!, name: "previous" },
+      ]
+    : [{ startDate: args.startDate, endDate: args.endDate }];
+
+  const ga4DimensionFilter = args.dimensionFilter?.fieldName
+    ? {
+        filter: {
+          fieldName: args.dimensionFilter.fieldName,
+          stringFilter: {
+            matchType: args.dimensionFilter.matchType ?? "CONTAINS",
+            value: args.dimensionFilter.value,
+            caseSensitive: Boolean(args.dimensionFilter.caseSensitive),
+          },
+        },
+      }
+    : undefined;
+
+  const ga4OrderBys = args.orderBy?.fieldName
+    ? [
+        args.orderBy.type === "dimension"
+          ? { dimension: { dimensionName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? false }
+          : { metric: { metricName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? true },
+      ]
+    : undefined;
 
   const call = await withGoogleFailover(
     user.orgId,
@@ -303,11 +374,14 @@ export async function executeGa4LiveReport(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          dateRanges: [{ startDate: args.startDate, endDate: args.endDate }],
+          dateRanges,
           dimensions: args.dimensions.map((name) => ({ name })),
           metrics: args.metrics.map((name) => ({ name })),
-          limit: Math.min(10_000, Math.max(1, Number(args.limit ?? 200))),
-          returnPropertyQuota: true,
+          ...(ga4DimensionFilter ? { dimensionFilter: ga4DimensionFilter } : {}),
+          ...(ga4OrderBys ? { orderBys: ga4OrderBys } : {}),
+          limit,
+          ...(offset > 0 ? { offset } : {}),
+          ...(args.includeQuota ? { returnPropertyQuota: true } : {}),
         }),
       });
       const json = (await res.json()) as {
@@ -317,6 +391,7 @@ export async function executeGa4LiveReport(
           dimensionValues?: Array<{ value: string }>;
           metricValues?: Array<{ value: string }>;
         }>;
+        rowCount?: number;
         metadata?: Record<string, unknown>;
         propertyQuota?: Record<string, unknown>;
         error?: { message?: string };
@@ -342,16 +417,24 @@ export async function executeGa4LiveReport(
     return out;
   });
 
+  const totalRows = call.result.rowCount ?? rows.length;
+  const hasMore = offset + rows.length < totalRows;
+  const nextOffset = hasMore ? offset + rows.length : null;
+
   return {
     provenance: {
       source: "Google Analytics 4 Data API (Live)",
       property: propId,
       dateRange: `${args.startDate} to ${args.endDate}`,
+      ...(hasCompare ? { compareRange: `${args.compareStartDate} to ${args.compareEndDate}` } : {}),
       authorizedMember: user.email,
     },
-    caveats: call.result.metadata ?? {},
-    propertyQuota: call.result.propertyQuota ?? null,
+    ...(args.includeQuota ? { propertyQuota: call.result.propertyQuota ?? null } : {}),
+    offset,
+    totalRows,
     rowCount: rows.length,
+    hasMore,
+    nextOffset,
     rows,
   };
 }
