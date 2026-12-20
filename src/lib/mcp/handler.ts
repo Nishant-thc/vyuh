@@ -22,6 +22,25 @@ export const MCP_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Expose-Headers": "Mcp-Session-Id",
 };
 
+function normalizeMcpToolArgs(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string") {
+      const t = v.trim();
+      if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+        try {
+          out[k] = JSON.parse(t);
+          continue;
+        } catch {
+          // keep original string if not valid JSON
+        }
+      }
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 export function mcpCorsPreflight() {
   return new NextResponse(null, { status: 204, headers: MCP_CORS_HEADERS });
 }
@@ -126,7 +145,8 @@ export async function handleMcpJsonRpc(
       case "tools/call": {
         const params = body.params ?? {};
         const name = String(params.name ?? "");
-        const args = (params.arguments as Record<string, unknown>) ?? {};
+        const rawArgs = (params.arguments as Record<string, unknown>) ?? {};
+        const args = normalizeMcpToolArgs(rawArgs);
         const data = await executeMcpTool(authCtx.user, name, args, authCtx.clientApp);
         return rpcSuccess(
           body.id,

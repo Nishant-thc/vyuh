@@ -12,6 +12,7 @@ import {
   listGoogleProperties,
 } from "@/lib/connectors/google";
 import { isBingOAuthConfigured } from "@/lib/connectors/bing";
+import { autoImportGoogleSitesForOrg } from "@/lib/connectors/auto-import";
 
 export async function GET(request: Request) {
   const reqUrl = new URL(request.url);
@@ -130,6 +131,12 @@ export async function GET(request: Request) {
         },
       });
     }
+
+    await autoImportGoogleSitesForOrg(
+      activeUser.orgId,
+      props.gscSites,
+      props.ga4Properties
+    ).catch(() => null);
 
     await recordAuditEvent({
       orgId: activeUser.orgId,
