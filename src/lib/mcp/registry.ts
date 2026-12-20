@@ -35,12 +35,19 @@ import { getConnectivityStatus } from "@/lib/semantic/connectivity";
 import {
   executeBingSubmitUrl,
   executeCloudflareZoneAnalytics,
+  executeGa4GetMetadata,
   executeGa4LiveReport,
+  executeGetPageSpeedMetrics,
   executeGscInspectUrl,
+  executeGscInspectUrlsBatch,
   executeGscLiveQuery,
   executeGscSitemaps,
   executeManageAnnotations,
+  executeManageClientRules,
+  executeRunLiveRca,
+  executeWeeklySepSummary,
 } from "@/lib/mcp/live-tools";
+import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import {
   ALL_TOOL_SOURCES,
   getFourToolPortfolioOverview,
@@ -509,12 +516,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         compareStartDate: { type: "string", description: "Optional prior YYYY-MM-DD" },
         compareEndDate: { type: "string", description: "Optional prior YYYY-MM-DD" },
         dimensions: { type: "array", items: { type: "string" } },
-        searchType: { type: "string" },
         dataState: { type: "string", enum: ["final", "all"] },
         aggregationType: { type: "string", enum: ["auto", "byPage", "byProperty"] },
         dimensionFilterGroups: { type: "array", items: { type: "object" } },
-        rowLimit: { type: "number", description: "1 to 25000 (default 1000; up to 5000 returned per page)" },
-        startRow: { type: "number", description: "0-based pagination offset (pass nextStartRow from previous response)" },
+        savedFilter: { type: "string", enum: ["branded", "non_branded", "blogs"], description: "Apply saved client rule" },
+        searchType: { type: "string", enum: ["web", "image", "video", "news", "discover", "googleNews"] },
+        rowLimit: { type: "number", description: "1 to 25000 (default 1000)" },
+        startRow: { type: "number", description: "0-based pagination offset" },
+        includeTotals: { type: "boolean", description: "Include 0-dimension exact property totals row (default true)" },
+        compact: { type: "boolean", description: "Return compact headers+rows arrays (40-60% fewer tokens)" },
       },
     },
   },
@@ -568,15 +578,123 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         metrics: { type: "array", items: { type: "string" } },
         dimensionFilter: {
           type: "object",
-          description: "Optional string filter: { fieldName, matchType?: 'EXACT'|'CONTAINS'|'BEGINS_WITH'|'ENDS_WITH'|'FULL_REGEXP'|'PARTIAL_REGEXP', value, caseSensitive?: boolean }",
+          description: "Simple { fieldName, matchType, value } OR full GA4 FilterExpression (andGroup/orGroup/inListFilter)",
         },
+        metricFilter: { type: "object", description: "Optional GA4 metricFilter expression" },
         orderBy: {
           type: "object",
           description: "Optional sort: { fieldName, type?: 'metric'|'dimension', desc?: boolean }",
         },
+        orderBys: { type: "array", items: { type: "object" }, description: "Optional raw GA4 orderBys array" },
         limit: { type: "number", description: "Default 200 (max 10000)" },
         offset: { type: "number", description: "0-based pagination offset (pass nextOffset from previous response)" },
-        includeQuota: { type: "boolean", description: "Include raw GA4 propertyQuota block (default false to save tokens)" },
+        includeTotals: { type: "boolean", description: "Include GA4 totals row (default true)" },
+        includeQuota: { type: "boolean", description: "Include raw GA4 propertyQuota block (default false)" },
+        compact: { type: "boolean", description: "Return compact headers+rows arrays (40-60% fewer tokens)" },
+      },
+    },
+  },
+  {
+    name: "ga4_get_metadata",
+    group: "Google Analytics 4 (Live API Parity) · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "List custom dimensions, custom metrics, and key events for a GA4 property so exact API names are known.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string", description: "Site ID, hostname, or GA4 property ID" },
+      },
+    },
+  },
+  {
+    name: "gsc_inspect_urls_batch",
+    group: "Google Search Console (Live API Parity) · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "Batch-inspect up to 10 URLs in parallel via GSC URL Inspection API (verdict, coverageState, canonicals, lastCrawlTime).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "urls"],
+      properties: {
+        siteId: { type: "string" },
+        urls: { type: "array", items: { type: "string" }, description: "Up to 10 full URLs on the site" },
+      },
+    },
+  },
+  {
+    name: "manage_client_rules",
+    group: "Token Optimization · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "Get or save per-client filter rules (brandedRegex, blogPathRegex, llmChannelName, keyEventName, mainPages) once inside Vyuh.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "action"],
+      properties: {
+        siteId: { type: "string" },
+        action: { type: "string", enum: ["get", "set"] },
+        rules: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "get_weekly_sep_summary",
+    group: "Token Optimization · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "Fill a brand's weekly SEP rows in 1 call: overall, branded, non-branded, blogs (GSC) + LLM traffic (GA4) for current vs comparison period.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string", description: "Site ID, hostname, or GA4 property ID" },
+        preset: { type: "string", enum: ["last_complete_week", "same_week_last_month", "last_28d", "last_7d"] },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        compareStartDate: { type: "string" },
+        compareEndDate: { type: "string" },
+        brandedRegex: { type: "string" },
+        blogPathRegex: { type: "string" },
+        llmChannelOrSource: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "run_live_rca",
+    group: "Deep Live RCA · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "Server-side live RCA across up to 25,000 GSC rows + GA4 landing pages: biggest gainers/losers, demand/CTR/position split, daily series, and Google updates.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "startDate", "endDate", "compareStartDate", "compareEndDate"],
+      properties: {
+        siteId: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        compareStartDate: { type: "string" },
+        compareEndDate: { type: "string" },
+        dimension: { type: "string", enum: ["query", "page"] },
+        minClicks: { type: "number" },
+        topN: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "get_pagespeed_metrics",
+    group: "Core Web Vitals · v2",
+    accessMode: "READ_ONLY",
+    description:
+      "Fetch live Google PageSpeed Insights metrics (performance score, LCP, INP, CLS, FCP, TTFB) for mobile and desktop.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        url: { type: "string" },
+        strategy: { type: "string", enum: ["mobile", "desktop", "both"] },
       },
     },
   },
@@ -799,25 +917,43 @@ export async function executeMcpTool(
       if (limitArg) {
         filteredSites = filteredSites.slice(0, limitArg);
       }
+      const siteRows = await prisma.site.findMany({
+        where: { id: { in: filteredSites.map((s) => s.siteId) } },
+        select: { id: true, gscProperty: true, ga4Property: true, bingProperty: true, pinned: true },
+      });
+      const siteMetaMap = new Map(siteRows.map((r) => [r.id, r]));
+      const hostCounts = new Map<string, number>();
+      for (const s of portfolio.sites) {
+        hostCounts.set(s.hostname, (hostCounts.get(s.hostname) ?? 0) + 1);
+      }
       result = {
         authorizedUser: { email: user.email, role: user.role },
         provenance: portfolio.provenance,
         totals: portfolio.totals,
         totalAuthorizedCount: portfolio.sites.length,
         returnedCount: filteredSites.length,
-        sites: filteredSites.map((s) => ({
-          siteId: s.siteId,
-          clientId: s.clientId,
-          clientName: s.clientName,
-          hostname: s.hostname,
-          syncStatus: s.syncStatus,
-          clicks: s.current.clicks,
-          clicksDeltaPct: Number(s.clicksDeltaPct.toFixed(1)),
-          impressions: s.current.impressions,
-          weightedPosition: Number(s.current.weightedPosition.toFixed(2)),
-          openAlertsCount: s.openAlertsCount,
-          highestAlertSeverity: s.highestAlertSeverity,
-        })),
+        sites: filteredSites.map((s) => {
+          const meta = siteMetaMap.get(s.siteId);
+          const dupCount = hostCounts.get(s.hostname) ?? 1;
+          return {
+            siteId: s.siteId,
+            clientId: s.clientId,
+            clientName: s.clientName,
+            hostname: s.hostname,
+            gscProperty: meta?.gscProperty ?? null,
+            ga4Property: meta?.ga4Property ?? null,
+            bingProperty: meta?.bingProperty ?? null,
+            isPrimary: Boolean(meta?.pinned) || dupCount === 1 || meta?.gscProperty?.startsWith("https://") || meta?.gscProperty?.startsWith("sc-domain:"),
+            ...(dupCount > 1 ? { duplicateCount: dupCount } : {}),
+            syncStatus: s.syncStatus,
+            clicks: s.current.clicks,
+            clicksDeltaPct: Number(s.clicksDeltaPct.toFixed(1)),
+            impressions: s.current.impressions,
+            weightedPosition: Number(s.current.weightedPosition.toFixed(2)),
+            openAlertsCount: s.openAlertsCount,
+            highestAlertSeverity: s.highestAlertSeverity,
+          };
+        }),
       };
       break;
     }
@@ -1312,15 +1448,77 @@ export async function executeMcpTool(
 
     case "ga4_live_report": {
       if (!siteId) throw new Error("siteId is required");
-      const site = await prisma.site.findUnique({
-        where: { id: siteId },
-        select: { clientId: true },
-      });
-      clientId = site?.clientId;
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
       dateRange = `${String(args.startDate)} to ${String(args.endDate)}`;
       result = await executeGa4LiveReport(
         user,
         args as Parameters<typeof executeGa4LiveReport>[1]
+      );
+      break;
+    }
+
+    case "ga4_get_metadata": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      result = await executeGa4GetMetadata(user, { siteId: resolved.id });
+      break;
+    }
+
+    case "gsc_inspect_urls_batch": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      result = await executeGscInspectUrlsBatch(user, {
+        siteId: resolved.id,
+        urls: Array.isArray(args.urls) ? args.urls.map(String) : [],
+      });
+      break;
+    }
+
+    case "manage_client_rules": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      result = await executeManageClientRules(user, {
+        siteId: resolved.id,
+        action: args.action === "set" ? "set" : "get",
+        rules: (args.rules as Record<string, unknown> | undefined) ?? undefined,
+      });
+      break;
+    }
+
+    case "get_weekly_sep_summary": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      result = await executeWeeklySepSummary(
+        user,
+        args as Parameters<typeof executeWeeklySepSummary>[1]
+      );
+      break;
+    }
+
+    case "run_live_rca": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      dateRange = `${String(args.startDate)} to ${String(args.endDate)}`;
+      result = await executeRunLiveRca(
+        user,
+        args as Parameters<typeof executeRunLiveRca>[1]
+      );
+      break;
+    }
+
+    case "get_pagespeed_metrics": {
+      if (!siteId) throw new Error("siteId is required");
+      const resolved = await resolveAuthorizedSite(user, siteId);
+      clientId = resolved.clientId;
+      result = await executeGetPageSpeedMetrics(
+        user,
+        args as Parameters<typeof executeGetPageSpeedMetrics>[1]
       );
       break;
     }

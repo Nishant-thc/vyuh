@@ -7,6 +7,15 @@ import {
   withGoogleFailover,
 } from "@/lib/connectors/credential-resolver";
 import { normalizeHostname } from "@/lib/connectors/property-matcher";
+import {
+  GOOGLE_SEARCH_UPDATES,
+  getClientMcpRules,
+  getLatestFinalGscDate,
+  resolveAuthorizedSite,
+  resolveDatePreset,
+  saveClientMcpRules,
+  type ClientMcpRules,
+} from "@/lib/mcp/client-rules";
 
 function assertUrlMatchesSite(rawUrl: string, siteHostname: string): string {
   let parsed: URL;
@@ -28,6 +37,15 @@ function assertUrlMatchesSite(rawUrl: string, siteHostname: string): string {
   return parsed.toString();
 }
 
+function normalizeUrlPath(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.startsWith("http") ? rawUrl : `https://example.com${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`);
+    return u.pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return rawUrl.split("?")[0].replace(/\/+$/, "") || "/";
+  }
+}
+
 export async function executeGscLiveQuery(
   user: AuthContext,
   args: {
@@ -37,44 +55,82 @@ export async function executeGscLiveQuery(
     compareStartDate?: string;
     compareEndDate?: string;
     dimensions?: string[];
-    searchType?: string;
+    searchType?: "web" | "image" | "video" | "news" | "discover" | "googleNews" | string;
     dataState?: "final" | "all";
     aggregationType?: "auto" | "byPage" | "byProperty";
     dimensionFilterGroups?: unknown[];
+    savedFilter?: "branded" | "non_branded" | "blogs";
     rowLimit?: number;
     startRow?: number;
+    includeTotals?: boolean;
+    compact?: boolean;
   }
 ) {
-  await assertSiteAccess(user, args.siteId, "view_analytics");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  const site = await resolveAuthorizedSite(user, args.siteId);
   const encodedProp = encodeURIComponent(site.gscProperty);
   const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedProp}/searchAnalytics/query`;
 
-  const MAX_RETURN_ROWS = 5_000;
   const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 1000)));
   const startRow = Math.max(0, Number(args.startRow ?? 0));
+  const dimensions = args.dimensions ?? [];
+
+  let filterGroups = Array.isArray(args.dimensionFilterGroups)
+    ? [...args.dimensionFilterGroups]
+    : [];
+
+  if (args.savedFilter) {
+    const rules = await getClientMcpRules(site.id);
+    if (args.savedFilter === "branded") {
+      if (!rules.brandedRegex) {
+        throw new Error(`No saved brandedRegex for ${site.hostname}. Save one via manage_client_rules first.`);
+      }
+      filterGroups.push({
+        filters: [{ dimension: "query", operator: "includingRegex", expression: rules.brandedRegex }],
+      });
+    } else if (args.savedFilter === "non_branded") {
+      if (!rules.brandedRegex) {
+        throw new Error(`No saved brandedRegex for ${site.hostname}. Save one via manage_client_rules first.`);
+      }
+      filterGroups.push({
+        filters: [{ dimension: "query", operator: "excludingRegex", expression: rules.brandedRegex }],
+      });
+    } else if (args.savedFilter === "blogs") {
+      const blogRegex = rules.blogPathRegex ?? "/blog";
+      filterGroups.push({
+        filters: [{ dimension: "page", operator: "includingRegex", expression: blogRegex }],
+      });
+    }
+  }
+
   const baseBody = {
-    dimensions: args.dimensions ?? [],
+    dimensions,
     searchType: args.searchType ?? "web",
     dataState: args.dataState ?? "final",
     aggregationType: args.aggregationType ?? "auto",
-    ...(args.dimensionFilterGroups ? { dimensionFilterGroups: args.dimensionFilterGroups } : {}),
+    ...(filterGroups.length > 0 ? { dimensionFilterGroups: filterGroups } : {}),
     rowLimit,
     ...(startRow > 0 ? { startRow } : {}),
   };
 
-  async function runSingle(startDate: string, endDate: string) {
+  async function runSingle(startDate: string, endDate: string, overrideDims?: string[], overrideLimit?: number) {
     return withGoogleFailover(
       user.orgId,
       { gscProperty: site.gscProperty },
       async ({ accessToken }) => {
+        const payload = {
+          ...baseBody,
+          ...(overrideDims !== undefined ? { dimensions: overrideDims, startRow: undefined } : {}),
+          ...(overrideLimit !== undefined ? { rowLimit: overrideLimit } : {}),
+          startDate,
+          endDate,
+        };
         const res = await fetch(endpoint, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${accessToken}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ ...baseBody, startDate, endDate }),
+          body: JSON.stringify(payload),
         });
         const json = (await res.json()) as {
           rows?: Array<{
@@ -95,12 +151,21 @@ export async function executeGscLiveQuery(
     );
   }
 
-  const currentCall = await runSingle(args.startDate, args.endDate);
+  const wantTotals = args.includeTotals !== false && dimensions.length > 0;
+  const [currentCall, totalsCall] = await Promise.all([
+    runSingle(args.startDate, args.endDate),
+    wantTotals ? runSingle(args.startDate, args.endDate, [], 1).catch(() => null) : Promise.resolve(null),
+  ]);
+
   const currentRows = currentCall.result.rows ?? [];
+  const totalsRow = totalsCall?.result.rows?.[0] ?? null;
 
   let comparison: Record<string, unknown> | undefined;
   if (args.compareStartDate && args.compareEndDate) {
-    const priorCall = await runSingle(args.compareStartDate, args.compareEndDate);
+    const [priorCall, priorTotalsCall] = await Promise.all([
+      runSingle(args.compareStartDate, args.compareEndDate),
+      wantTotals ? runSingle(args.compareStartDate, args.compareEndDate, [], 1).catch(() => null) : Promise.resolve(null),
+    ]);
     const priorMap = new Map(
       (priorCall.result.rows ?? []).map((r) => [(r.keys ?? []).join(" | "), r])
     );
@@ -137,46 +202,81 @@ export async function executeGscLiveQuery(
     }));
 
     const allCompared = [...comparedRows, ...lostRows];
-    const comparisonTruncated = allCompared.length > MAX_RETURN_ROWS;
+    const priorTotalsRow = priorTotalsCall?.result.rows?.[0] ?? null;
     comparison = {
       compareRange: `${args.compareStartDate} to ${args.compareEndDate}`,
+      totals: priorTotalsRow,
       matchedOrNewCount: comparedRows.length,
       lostCount: lostRows.length,
       totalComparedCount: allCompared.length,
-      returnedCount: Math.min(allCompared.length, MAX_RETURN_ROWS),
-      truncated: comparisonTruncated,
-      rows: allCompared.slice(0, MAX_RETURN_ROWS),
+      rows: args.compact
+        ? allCompared.map((r) => [
+            ...(r.keys ?? []),
+            r.current?.clicks ?? 0,
+            r.previous?.clicks ?? 0,
+            r.delta.clicks,
+            r.current?.impressions ?? 0,
+            r.previous?.impressions ?? 0,
+            r.delta.status,
+          ])
+        : allCompared,
+      ...(args.compact
+        ? {
+            headers: [
+              ...dimensions,
+              "currClicks",
+              "prevClicks",
+              "deltaClicks",
+              "currImpr",
+              "prevImpr",
+              "status",
+            ],
+          }
+        : {}),
     };
   }
 
-  const returnedRows = currentRows.slice(0, MAX_RETURN_ROWS);
-  const truncated = currentRows.length > MAX_RETURN_ROWS;
-  const hasMore = truncated || currentRows.length >= rowLimit;
-  const nextStartRow = hasMore ? startRow + returnedRows.length : null;
-  const warning = truncated
-    ? `Returned ${returnedRows.length} of ${currentRows.length} fetched rows (per-page cap ${MAX_RETURN_ROWS}). Pass startRow=${nextStartRow} and rowLimit=${MAX_RETURN_ROWS} to page through the remaining rows.`
-    : currentRows.length >= rowLimit
-      ? `GSC returned the full requested rowLimit (${rowLimit}). More rows may exist; pass startRow=${nextStartRow} to fetch the next page.`
-      : undefined;
+  const hasMore = currentRows.length >= rowLimit;
+  const nextStartRow = hasMore ? startRow + currentRows.length : null;
+  const warning = hasMore
+    ? `Showing ${currentRows.length} rows starting at row ${startRow} (rowLimit=${rowLimit}). More rows may exist; pass startRow=${nextStartRow} to fetch the next page.`
+    : undefined;
 
   return {
-    provenance: {
-      source: "Google Search Console (Live API Passthrough)",
-      property: site.gscProperty,
-      dateRange: `${args.startDate} to ${args.endDate}`,
-      dataState: baseBody.dataState,
-      aggregationType: currentCall.result.responseAggregationType ?? baseBody.aggregationType,
-      failoverUsed: currentCall.failoverCount > 0,
-      authorizedMember: user.email,
-    },
+    dataOrigin: "LIVE_GOOGLE_API",
+    freshness: getLatestFinalGscDate(),
+    ...(args.compact
+      ? {}
+      : {
+          provenance: {
+            source: "Google Search Console (Live API Passthrough)",
+            property: site.gscProperty,
+            dateRange: `${args.startDate} to ${args.endDate}`,
+            searchType: baseBody.searchType,
+            dataState: baseBody.dataState,
+            aggregationType: currentCall.result.responseAggregationType ?? baseBody.aggregationType,
+            failoverUsed: currentCall.failoverCount > 0,
+            authorizedMember: user.email,
+          },
+        }),
+    totals: totalsRow,
     startRow,
     rowCount: currentRows.length,
-    returnedCount: returnedRows.length,
-    truncated,
     hasMore,
     nextStartRow,
     ...(warning ? { warning } : {}),
-    rows: returnedRows,
+    ...(args.compact
+      ? {
+          headers: [...dimensions, "clicks", "impressions", "ctr", "position"],
+          rows: currentRows.map((r) => [
+            ...(r.keys ?? []),
+            r.clicks,
+            r.impressions,
+            Number(r.ctr.toFixed(4)),
+            Number(r.position.toFixed(2)),
+          ]),
+        }
+      : { rows: currentRows }),
     comparison,
   };
 }
@@ -185,8 +285,7 @@ export async function executeGscInspectUrl(
   user: AuthContext,
   args: { siteId: string; inspectionUrl: string }
 ) {
-  await assertSiteAccess(user, args.siteId, "view_analytics");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  const site = await resolveAuthorizedSite(user, args.siteId);
   const safeUrl = assertUrlMatchesSite(args.inspectionUrl, site.hostname);
 
   const call = await withGoogleFailover(
@@ -216,6 +315,7 @@ export async function executeGscInspectUrl(
   );
 
   return {
+    dataOrigin: "LIVE_GOOGLE_API",
     provenance: {
       source: "Google Search Console URL Inspection API (Live)",
       property: site.gscProperty,
@@ -226,13 +326,54 @@ export async function executeGscInspectUrl(
   };
 }
 
+export async function executeGscInspectUrlsBatch(
+  user: AuthContext,
+  args: { siteId: string; urls: string[] }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const uniqueUrls = Array.from(new Set(args.urls)).slice(0, 10);
+  if (uniqueUrls.length === 0) throw new Error("Provide 1 to 10 URLs in `urls`.");
+
+  const results = await Promise.all(
+    uniqueUrls.map(async (rawUrl) => {
+      try {
+        const res = await executeGscInspectUrl(user, { siteId: site.id, inspectionUrl: rawUrl });
+        const idx = (res.inspectionResult as { indexStatusResult?: Record<string, unknown> })?.indexStatusResult;
+        return {
+          url: rawUrl,
+          ok: true,
+          verdict: idx?.verdict ?? null,
+          coverageState: idx?.coverageState ?? null,
+          indexingState: idx?.indexingState ?? null,
+          lastCrawlTime: idx?.lastCrawlTime ?? null,
+          googleCanonical: idx?.googleCanonical ?? null,
+          userCanonical: idx?.userCanonical ?? null,
+        };
+      } catch (err) {
+        return {
+          url: rawUrl,
+          ok: false,
+          error: err instanceof Error ? err.message : "Inspection failed",
+        };
+      }
+    })
+  );
+
+  return {
+    dataOrigin: "LIVE_GOOGLE_API",
+    property: site.gscProperty,
+    inspectedCount: results.length,
+    results,
+  };
+}
+
 export async function executeGscSitemaps(
   user: AuthContext,
   args: { siteId: string; action?: "list" | "submit"; feedpath?: string }
 ) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
   const action = args.action ?? "list";
-  await assertSiteAccess(user, args.siteId, action === "submit" ? "manage_sources" : "view_analytics");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  await assertSiteAccess(user, site.id, action === "submit" ? "manage_sources" : "view_analytics");
   const encodedProp = encodeURIComponent(site.gscProperty);
 
   if (action === "submit") {
@@ -288,6 +429,7 @@ export async function executeGscSitemaps(
   );
 
   return {
+    dataOrigin: "LIVE_GOOGLE_API",
     provenance: {
       source: "Google Search Console Sitemaps API (Live)",
       property: site.gscProperty,
@@ -307,24 +449,25 @@ export async function executeGa4LiveReport(
     compareEndDate?: string;
     dimensions: string[];
     metrics: string[];
-    dimensionFilter?: {
-      fieldName: string;
-      matchType?: "EXACT" | "BEGINS_WITH" | "ENDS_WITH" | "CONTAINS" | "FULL_REGEXP" | "PARTIAL_REGEXP";
-      value: string;
-      caseSensitive?: boolean;
-    };
-    orderBy?: {
-      fieldName: string;
-      type?: "metric" | "dimension";
-      desc?: boolean;
-    };
+    dimensionFilter?:
+      | {
+          fieldName: string;
+          matchType?: "EXACT" | "BEGINS_WITH" | "ENDS_WITH" | "CONTAINS" | "FULL_REGEXP" | "PARTIAL_REGEXP";
+          value: string;
+          caseSensitive?: boolean;
+        }
+      | Record<string, unknown>;
+    metricFilter?: Record<string, unknown>;
+    orderBy?: { fieldName: string; type?: "metric" | "dimension"; desc?: boolean };
+    orderBys?: unknown[];
     limit?: number;
     offset?: number;
+    includeTotals?: boolean;
     includeQuota?: boolean;
+    compact?: boolean;
   }
 ) {
-  await assertSiteAccess(user, args.siteId, "view_analytics");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  const site = await resolveAuthorizedSite(user, args.siteId);
   if (!site.ga4Property) {
     throw new Error(`Site ${site.hostname} has no GA4 property mapped.`);
   }
@@ -342,26 +485,34 @@ export async function executeGa4LiveReport(
       ]
     : [{ startDate: args.startDate, endDate: args.endDate }];
 
-  const ga4DimensionFilter = args.dimensionFilter?.fieldName
-    ? {
+  let ga4DimensionFilter: Record<string, unknown> | undefined;
+  if (args.dimensionFilter) {
+    const df = args.dimensionFilter as Record<string, unknown>;
+    if ("fieldName" in df && typeof df.fieldName === "string") {
+      ga4DimensionFilter = {
         filter: {
-          fieldName: args.dimensionFilter.fieldName,
+          fieldName: df.fieldName,
           stringFilter: {
-            matchType: args.dimensionFilter.matchType ?? "CONTAINS",
-            value: args.dimensionFilter.value,
-            caseSensitive: Boolean(args.dimensionFilter.caseSensitive),
+            matchType: (df.matchType as string) ?? "CONTAINS",
+            value: String(df.value ?? ""),
+            caseSensitive: Boolean(df.caseSensitive),
           },
         },
-      }
-    : undefined;
+      };
+    } else {
+      ga4DimensionFilter = df;
+    }
+  }
 
-  const ga4OrderBys = args.orderBy?.fieldName
-    ? [
-        args.orderBy.type === "dimension"
-          ? { dimension: { dimensionName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? false }
-          : { metric: { metricName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? true },
-      ]
-    : undefined;
+  const ga4OrderBys = Array.isArray(args.orderBys)
+    ? args.orderBys
+    : args.orderBy?.fieldName
+      ? [
+          args.orderBy.type === "dimension"
+            ? { dimension: { dimensionName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? false }
+            : { metric: { metricName: args.orderBy.fieldName }, desc: args.orderBy.desc ?? true },
+        ]
+      : undefined;
 
   const call = await withGoogleFailover(
     user.orgId,
@@ -378,7 +529,9 @@ export async function executeGa4LiveReport(
           dimensions: args.dimensions.map((name) => ({ name })),
           metrics: args.metrics.map((name) => ({ name })),
           ...(ga4DimensionFilter ? { dimensionFilter: ga4DimensionFilter } : {}),
+          ...(args.metricFilter ? { metricFilter: args.metricFilter } : {}),
           ...(ga4OrderBys ? { orderBys: ga4OrderBys } : {}),
+          ...(args.includeTotals !== false ? { metricAggregations: ["TOTAL"] } : {}),
           limit,
           ...(offset > 0 ? { offset } : {}),
           ...(args.includeQuota ? { returnPropertyQuota: true } : {}),
@@ -391,8 +544,17 @@ export async function executeGa4LiveReport(
           dimensionValues?: Array<{ value: string }>;
           metricValues?: Array<{ value: string }>;
         }>;
+        totals?: Array<{
+          dimensionValues?: Array<{ value: string }>;
+          metricValues?: Array<{ value: string }>;
+        }>;
         rowCount?: number;
-        metadata?: Record<string, unknown>;
+        metadata?: {
+          dataLossFromOtherRow?: boolean;
+          subjectToThresholding?: boolean;
+          samplingMetadatas?: unknown[];
+          timeZone?: string;
+        };
         propertyQuota?: Record<string, unknown>;
         error?: { message?: string };
       };
@@ -405,7 +567,8 @@ export async function executeGa4LiveReport(
 
   const dimNames = (call.result.dimensionHeaders ?? []).map((d) => d.name);
   const metNames = (call.result.metricHeaders ?? []).map((m) => m.name);
-  const rows = (call.result.rows ?? []).map((r) => {
+
+  const mapRow = (r: { dimensionValues?: Array<{ value: string }>; metricValues?: Array<{ value: string }> }) => {
     const out: Record<string, string | number> = {};
     (r.dimensionValues ?? []).forEach((v, i) => {
       out[dimNames[i] ?? `dim_${i}`] = v.value;
@@ -415,27 +578,444 @@ export async function executeGa4LiveReport(
       out[metNames[i] ?? `metric_${i}`] = Number.isNaN(num) ? v.value : num;
     });
     return out;
-  });
+  };
 
+  const rows = (call.result.rows ?? []).map(mapRow);
+  const totals = (call.result.totals ?? []).map(mapRow);
   const totalRows = call.result.rowCount ?? rows.length;
   const hasMore = offset + rows.length < totalRows;
   const nextOffset = hasMore ? offset + rows.length : null;
+  const meta = call.result.metadata;
+  const samplingWarning =
+    meta?.samplingMetadatas && meta.samplingMetadatas.length > 0
+      ? "GA4 applied sampling to this report."
+      : meta?.dataLossFromOtherRow
+        ? "Some long-tail rows were grouped into (other)."
+        : null;
 
   return {
-    provenance: {
-      source: "Google Analytics 4 Data API (Live)",
-      property: propId,
-      dateRange: `${args.startDate} to ${args.endDate}`,
-      ...(hasCompare ? { compareRange: `${args.compareStartDate} to ${args.compareEndDate}` } : {}),
-      authorizedMember: user.email,
-    },
+    dataOrigin: "LIVE_GOOGLE_API",
+    ...(args.compact
+      ? {}
+      : {
+          provenance: {
+            source: "Google Analytics 4 Data API (Live)",
+            property: propId,
+            timeZone: meta?.timeZone ?? site.timezone,
+            dateRange: `${args.startDate} to ${args.endDate}`,
+            ...(hasCompare ? { compareRange: `${args.compareStartDate} to ${args.compareEndDate}` } : {}),
+            authorizedMember: user.email,
+          },
+        }),
+    samplingWarning,
+    thresholdingApplied: Boolean(meta?.subjectToThresholding),
     ...(args.includeQuota ? { propertyQuota: call.result.propertyQuota ?? null } : {}),
+    totals: totals.length === 1 ? totals[0] : totals,
     offset,
     totalRows,
     rowCount: rows.length,
     hasMore,
     nextOffset,
-    rows,
+    ...(args.compact
+      ? {
+          headers: [...dimNames, ...metNames],
+          rows: (call.result.rows ?? []).map((r) => [
+            ...(r.dimensionValues ?? []).map((v) => v.value),
+            ...(r.metricValues ?? []).map((v) => {
+              const n = Number(v.value);
+              return Number.isNaN(n) ? v.value : n;
+            }),
+          ]),
+        }
+      : { rows }),
+  };
+}
+
+export async function executeGa4GetMetadata(
+  user: AuthContext,
+  args: { siteId: string }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  if (!site.ga4Property) {
+    throw new Error(`Site ${site.hostname} has no GA4 property mapped.`);
+  }
+  const propId = site.ga4Property.startsWith("properties/")
+    ? site.ga4Property
+    : `properties/${site.ga4Property}`;
+
+  const call = await withGoogleFailover(
+    user.orgId,
+    { ga4Property: propId },
+    async ({ accessToken }) => {
+      const res = await fetch(`https://analyticsdata.googleapis.com/v1beta/${propId}/metadata`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const json = (await res.json()) as {
+        dimensions?: Array<{ apiName: string; uiName: string; customDefinition?: boolean; category?: string }>;
+        metrics?: Array<{ apiName: string; uiName: string; customDefinition?: boolean; category?: string }>;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        throw new Error(json.error?.message ?? `GA4 Metadata API HTTP ${res.status}`);
+      }
+      return json;
+    }
+  );
+
+  const customDimensions = (call.result.dimensions ?? [])
+    .filter((d) => d.customDefinition)
+    .map((d) => ({ apiName: d.apiName, uiName: d.uiName }));
+  const customMetrics = (call.result.metrics ?? [])
+    .filter((m) => m.customDefinition)
+    .map((m) => ({ apiName: m.apiName, uiName: m.uiName }));
+  const keyEventMetrics = (call.result.metrics ?? [])
+    .filter((m) => m.apiName.startsWith("keyEvents:") || m.apiName === "keyEvents" || m.apiName === "conversions")
+    .map((m) => ({ apiName: m.apiName, uiName: m.uiName }));
+
+  return {
+    dataOrigin: "LIVE_GOOGLE_API",
+    property: propId,
+    customDimensions,
+    customMetrics,
+    keyEventMetrics,
+  };
+}
+
+export async function executeManageClientRules(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    action: "get" | "set";
+    rules?: ClientMcpRules;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  if (args.action === "set") {
+    const saved = await saveClientMcpRules(user, site.id, args.rules ?? {});
+    return { ok: true, siteId: site.id, hostname: site.hostname, rules: saved };
+  }
+  const rules = await getClientMcpRules(site.id);
+  return { siteId: site.id, hostname: site.hostname, rules };
+}
+
+export async function executeWeeklySepSummary(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    preset?: "last_complete_week" | "same_week_last_month" | "last_28d" | "last_7d";
+    startDate?: string;
+    endDate?: string;
+    compareStartDate?: string;
+    compareEndDate?: string;
+    brandedRegex?: string;
+    blogPathRegex?: string;
+    llmChannelOrSource?: string;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const rules = await getClientMcpRules(site.id);
+  const presetDates = resolveDatePreset(args.preset ?? "last_complete_week");
+  const startDate = args.startDate ?? presetDates.startDate;
+  const endDate = args.endDate ?? presetDates.endDate;
+  const compareStartDate = args.compareStartDate ?? presetDates.compareStartDate;
+  const compareEndDate = args.compareEndDate ?? presetDates.compareEndDate;
+
+  const brandedRegex = args.brandedRegex ?? rules.brandedRegex;
+  const blogRegex = args.blogPathRegex ?? rules.blogPathRegex ?? "/blog";
+  const llmChannel = args.llmChannelOrSource ?? rules.llmChannelName ?? "AI Assistant";
+
+  const gscOverallP = executeGscLiveQuery(user, {
+    siteId: site.id,
+    startDate,
+    endDate,
+    compareStartDate,
+    compareEndDate,
+    dimensions: [],
+    rowLimit: 1,
+    includeTotals: false,
+  });
+
+  const gscBrandedP = brandedRegex
+    ? executeGscLiveQuery(user, {
+        siteId: site.id,
+        startDate,
+        endDate,
+        compareStartDate,
+        compareEndDate,
+        dimensions: [],
+        dimensionFilterGroups: [
+          { filters: [{ dimension: "query", operator: "includingRegex", expression: brandedRegex }] },
+        ],
+        rowLimit: 1,
+        includeTotals: false,
+      })
+    : Promise.resolve(null);
+
+  const gscBlogsP = executeGscLiveQuery(user, {
+    siteId: site.id,
+    startDate,
+    endDate,
+    compareStartDate,
+    compareEndDate,
+    dimensions: [],
+    dimensionFilterGroups: [
+      { filters: [{ dimension: "page", operator: "includingRegex", expression: blogRegex }] },
+    ],
+    rowLimit: 1,
+    includeTotals: false,
+  });
+
+  const ga4LlmP = site.ga4Property
+    ? executeGa4LiveReport(user, {
+        siteId: site.id,
+        startDate,
+        endDate,
+        compareStartDate,
+        compareEndDate,
+        dimensions: ["sessionDefaultChannelGroup"],
+        metrics: ["sessions", "activeUsers", "keyEvents"],
+        dimensionFilter: {
+          fieldName: "sessionDefaultChannelGroup",
+          matchType: "CONTAINS",
+          value: llmChannel,
+        },
+        includeTotals: true,
+        compact: true,
+      }).catch(() => null)
+    : Promise.resolve(null);
+
+  const [overall, branded, blogs, ga4Llm] = await Promise.all([
+    gscOverallP,
+    gscBrandedP,
+    gscBlogsP,
+    ga4LlmP,
+  ]);
+
+  const extractGsc = (res: Awaited<typeof gscOverallP> | null) => {
+    if (!res) return null;
+    const row = (res.rows as Array<{ clicks: number; impressions: number; ctr: number; position: number }>)[0];
+    const cmpRows = (res.comparison as { rows?: Array<{ previous?: { clicks: number; impressions: number } | null }> } | undefined)?.rows;
+    const prev = cmpRows?.[0]?.previous;
+    return {
+      clicks: row?.clicks ?? 0,
+      impressions: row?.impressions ?? 0,
+      ctr: row ? Number((row.ctr * 100).toFixed(2)) : 0,
+      position: row ? Number(row.position.toFixed(2)) : 0,
+      prevClicks: prev?.clicks ?? null,
+      prevImpressions: prev?.impressions ?? null,
+    };
+  };
+
+  const ov = extractGsc(overall)!;
+  const br = extractGsc(branded);
+  const bl = extractGsc(blogs);
+  const nonBranded = br
+    ? {
+        clicks: Math.max(0, ov.clicks - br.clicks),
+        impressions: Math.max(0, ov.impressions - br.impressions),
+        prevClicks: ov.prevClicks !== null && br.prevClicks !== null ? Math.max(0, ov.prevClicks - br.prevClicks) : null,
+        prevImpressions: ov.prevImpressions !== null && br.prevImpressions !== null ? Math.max(0, ov.prevImpressions - br.prevImpressions) : null,
+      }
+    : null;
+
+  return {
+    dataOrigin: "LIVE_GOOGLE_API",
+    site: { siteId: site.id, hostname: site.hostname, gscProperty: site.gscProperty, ga4Property: site.ga4Property },
+    dateRange: `${startDate} to ${endDate}`,
+    compareRange: `${compareStartDate} to ${compareEndDate}`,
+    freshness: getLatestFinalGscDate(),
+    sepRows: {
+      overall: ov,
+      branded: br ?? { note: "Pass brandedRegex or save via manage_client_rules to split branded vs non-branded." },
+      nonBranded,
+      blogs: bl,
+      ga4Llm: ga4Llm ? { totals: ga4Llm.totals, rows: ga4Llm.rows } : null,
+    },
+  };
+}
+
+export async function executeRunLiveRca(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    startDate: string;
+    endDate: string;
+    compareStartDate: string;
+    compareEndDate: string;
+    dimension?: "query" | "page";
+    minClicks?: number;
+    topN?: number;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const dim = args.dimension ?? "query";
+  const minClicks = Math.max(0, Number(args.minClicks ?? 5));
+  const topN = Math.min(50, Math.max(5, Number(args.topN ?? 20)));
+
+  const [dimRes, dailyRes, ga4PagesRes] = await Promise.all([
+    executeGscLiveQuery(user, {
+      siteId: site.id,
+      startDate: args.startDate,
+      endDate: args.endDate,
+      compareStartDate: args.compareStartDate,
+      compareEndDate: args.compareEndDate,
+      dimensions: [dim],
+      rowLimit: 25_000,
+      includeTotals: true,
+    }),
+    executeGscLiveQuery(user, {
+      siteId: site.id,
+      startDate: args.startDate,
+      endDate: args.endDate,
+      compareStartDate: args.compareStartDate,
+      compareEndDate: args.compareEndDate,
+      dimensions: ["date"],
+      rowLimit: 500,
+      includeTotals: false,
+      compact: true,
+    }),
+    site.ga4Property && dim === "page"
+      ? executeGa4LiveReport(user, {
+          siteId: site.id,
+          startDate: args.startDate,
+          endDate: args.endDate,
+          dimensions: ["landingPagePlusQueryString"],
+          metrics: ["sessions", "keyEvents"],
+          limit: 1000,
+        }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const compared = (
+    (dimRes.comparison as {
+      rows?: Array<{
+        keys: string[];
+        current: { clicks: number; impressions: number; ctr: number; position: number } | null;
+        previous: { clicks: number; impressions: number; ctr: number; position: number } | null;
+        delta: { clicks: number; impressions: number; status: string };
+      }>;
+    })?.rows ?? []
+  ).filter((r) => Math.max(r.current?.clicks ?? 0, r.previous?.clicks ?? 0) >= minClicks);
+
+  const gainers = [...compared]
+    .filter((r) => r.delta.clicks > 0)
+    .sort((a, b) => b.delta.clicks - a.delta.clicks)
+    .slice(0, topN);
+
+  const losers = [...compared]
+    .filter((r) => r.delta.clicks < 0)
+    .sort((a, b) => a.delta.clicks - b.delta.clicks)
+    .slice(0, topN);
+
+  const currTot = (dimRes.totals as { clicks: number; impressions: number; ctr: number; position: number } | null);
+  const prevTot = ((dimRes.comparison as { totals?: { clicks: number; impressions: number; ctr: number; position: number } | null })?.totals ?? null);
+
+  let driverSplit: Record<string, number> | null = null;
+  if (currTot && prevTot && prevTot.impressions > 0) {
+    const netClicks = currTot.clicks - prevTot.clicks;
+    const expectedFromDemand = (currTot.impressions - prevTot.impressions) * prevTot.ctr;
+    const expectedFromCtr = currTot.impressions * (currTot.ctr - prevTot.ctr);
+    driverSplit = {
+      netClicksDelta: Math.round(netClicks),
+      demandContribution: Math.round(expectedFromDemand),
+      ctrAndRankingContribution: Math.round(expectedFromCtr),
+    };
+  }
+
+  let matchedPages: Array<Record<string, unknown>> | undefined;
+  if (dim === "page" && ga4PagesRes && Array.isArray(ga4PagesRes.rows)) {
+    const gaMap = new Map<string, { sessions: number; keyEvents: number }>();
+    for (const r of ga4PagesRes.rows as Array<Record<string, string | number>>) {
+      const p = normalizeUrlPath(String(r.landingPagePlusQueryString ?? "/"));
+      const prev = gaMap.get(p) ?? { sessions: 0, keyEvents: 0 };
+      gaMap.set(p, {
+        sessions: prev.sessions + Number(r.sessions ?? 0),
+        keyEvents: prev.keyEvents + Number(r.keyEvents ?? 0),
+      });
+    }
+    matchedPages = losers.map((r) => {
+      const path = normalizeUrlPath(r.keys[0] ?? "/");
+      const ga = gaMap.get(path);
+      return {
+        url: r.keys[0],
+        path,
+        gscClicksDelta: r.delta.clicks,
+        gscCurrentClicks: r.current?.clicks ?? 0,
+        gscPrevClicks: r.previous?.clicks ?? 0,
+        ga4Sessions: ga?.sessions ?? null,
+        ga4KeyEvents: ga?.keyEvents ?? null,
+      };
+    });
+  }
+
+  const relevantUpdates = GOOGLE_SEARCH_UPDATES.filter(
+    (u) => u.date >= args.compareStartDate && u.date <= args.endDate
+  );
+
+  return {
+    dataOrigin: "VYUH_ANALYSIS",
+    underlyingSource: "LIVE_GOOGLE_API",
+    site: { siteId: site.id, hostname: site.hostname },
+    dimension: dim,
+    totalEvaluatedRows: dimRes.rowCount,
+    totals: { current: currTot, previous: prevTot },
+    driverSplit,
+    gainers,
+    losers,
+    ...(matchedPages ? { matchedGscGa4Losers: matchedPages } : {}),
+    dailySeries: dailyRes.rows,
+    googleUpdatesInWindow: relevantUpdates,
+  };
+}
+
+export async function executeGetPageSpeedMetrics(
+  user: AuthContext,
+  args: { siteId: string; url?: string; strategy?: "mobile" | "desktop" | "both" }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const targetUrl = args.url
+    ? assertUrlMatchesSite(args.url, site.hostname)
+    : `https://${site.hostname}/`;
+  const strategy = args.strategy ?? "both";
+  const strategies = strategy === "both" ? (["mobile", "desktop"] as const) : ([strategy] as const);
+  const apiKey = process.env.PAGESPEED_API_KEY ?? process.env.GOOGLE_PAGESPEED_API_KEY;
+
+  const runs = await Promise.all(
+    strategies.map(async (strat) => {
+      const qs = new URLSearchParams({ url: targetUrl, strategy: strat, category: "performance" });
+      if (apiKey) qs.set("key", apiKey);
+      const res = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${qs.toString()}`);
+      const json = (await res.json()) as {
+        lighthouseResult?: {
+          categories?: { performance?: { score?: number } };
+          audits?: Record<string, { displayValue?: string; numericValue?: number }>;
+        };
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        return { strategy: strat, ok: false, error: json.error?.message ?? `HTTP ${res.status}` };
+      }
+      const lhr = json.lighthouseResult;
+      const audits = lhr?.audits ?? {};
+      return {
+        strategy: strat,
+        ok: true,
+        performanceScore: lhr?.categories?.performance?.score
+          ? Math.round(lhr.categories.performance.score * 100)
+          : null,
+        lcp: audits["largest-contentful-paint"]?.displayValue ?? null,
+        cls: audits["cumulative-layout-shift"]?.displayValue ?? null,
+        inp: audits["interaction-to-next-paint"]?.displayValue ?? null,
+        fcp: audits["first-contentful-paint"]?.displayValue ?? null,
+        ttfb: audits["server-response-time"]?.displayValue ?? null,
+      };
+    })
+  );
+
+  return {
+    dataOrigin: "LIVE_GOOGLE_API",
+    url: targetUrl,
+    results: runs,
   };
 }
 
@@ -443,8 +1023,7 @@ export async function executeCloudflareZoneAnalytics(
   user: AuthContext,
   args: { siteId: string; days?: number }
 ) {
-  await assertSiteAccess(user, args.siteId, "view_analytics");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  const site = await resolveAuthorizedSite(user, args.siteId);
   const resolved = await resolveCloudflareTokenForSite(user.orgId, site.hostname);
   if (!resolved.zoneId) {
     return {
@@ -511,7 +1090,8 @@ export async function executeCloudflareZoneAnalytics(
       days,
       authorizedMember: user.email,
     },
-    dailyGroups: groups,
+    daysCount: groups.length,
+    daily: groups,
   };
 }
 
@@ -519,22 +1099,23 @@ export async function executeBingSubmitUrl(
   user: AuthContext,
   args: { siteId: string; url: string }
 ) {
-  await assertSiteAccess(user, args.siteId, "manage_sources");
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  await assertSiteAccess(user, site.id, "manage_sources");
   const safeUrl = assertUrlMatchesSite(args.url, site.hostname);
-  const bingSiteUrl = site.bingProperty || `https://${site.hostname}/`;
+  const siteUrl = site.bingProperty ?? `https://${site.hostname}/`;
 
-  await withBingFailover(user.orgId, bingSiteUrl, async ({ apiKey, accessToken }) => {
+  await withBingFailover(user.orgId, siteUrl, async ({ apiKey, accessToken }) => {
     const endpoint = apiKey
       ? `https://ssl.bing.com/webmaster/api.svc/json/SubmitUrl?apikey=${encodeURIComponent(apiKey)}`
-      : `https://ssl.bing.com/webmaster/api.svc/json/SubmitUrl`;
+      : "https://ssl.bing.com/webmaster/api.svc/json/SubmitUrl";
     const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (!apiKey && accessToken) headers.Authorization = `Bearer ${accessToken}`;
-
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
-      body: JSON.stringify({ siteUrl: bingSiteUrl, url: safeUrl }),
+      body: JSON.stringify({ siteUrl, url: safeUrl }),
     });
     if (!res.ok) {
       throw new Error(`Bing SubmitUrl failed (HTTP ${res.status})`);
@@ -547,11 +1128,11 @@ export async function executeBingSubmitUrl(
     userId: user.id,
     clientId: site.clientId,
     channel: "MCP",
-    action: "BING_URL_SUBMITTED",
+    action: "BING_SUBMIT_URL",
     target: safeUrl,
   });
 
-  return { ok: true, submittedUrl: safeUrl, bingSiteUrl };
+  return { ok: true, submittedUrl: safeUrl, bingProperty: siteUrl };
 }
 
 export async function executeManageAnnotations(
@@ -560,30 +1141,24 @@ export async function executeManageAnnotations(
     siteId: string;
     action?: "list" | "create";
     date?: string;
-    category?: string;
     title?: string;
+    category?: string;
     notes?: string;
   }
 ) {
-  const action = args.action ?? "list";
-  await assertSiteAccess(
-    user,
-    args.siteId,
-    action === "create" ? "edit_rules" : "view_analytics"
-  );
-  const site = await prisma.site.findUniqueOrThrow({ where: { id: args.siteId } });
-
-  if (action === "create") {
-    if (!args.title || !args.date) {
-      throw new Error("Both date (YYYY-MM-DD) and title are required to create an annotation.");
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  if (args.action === "create") {
+    await assertSiteAccess(user, site.id, "edit_rules");
+    if (!args.date || !args.title) {
+      throw new Error("date (YYYY-MM-DD) and title are required when creating an annotation.");
     }
     const created = await prisma.annotation.create({
       data: {
         siteId: site.id,
-        date: args.date.slice(0, 10),
-        category: args.category ?? "CAMPAIGN",
-        title: args.title.slice(0, 160),
-        description: args.notes?.slice(0, 1000) ?? null,
+        date: args.date,
+        title: args.title,
+        category: args.category ?? "SITE_CHANGE",
+        description: args.notes ?? "",
         authorUserId: user.id,
       },
     });
@@ -593,16 +1168,15 @@ export async function executeManageAnnotations(
       clientId: site.clientId,
       channel: "MCP",
       action: "ANNOTATION_CREATED",
-      target: created.id,
-      metadata: { date: created.date, title: created.title },
+      target: `${args.date}: ${args.title}`,
     });
-    return { ok: true, annotation: created };
+    return { ok: true, annotation: created, googleUpdates: GOOGLE_SEARCH_UPDATES };
   }
 
   const rows = await prisma.annotation.findMany({
     where: { siteId: site.id },
     orderBy: { date: "desc" },
-    take: 100,
+    take: 50,
   });
-  return { siteId: site.id, hostname: site.hostname, annotations: rows };
+  return { siteId: site.id, annotations: rows, googleUpdates: GOOGLE_SEARCH_UPDATES };
 }
