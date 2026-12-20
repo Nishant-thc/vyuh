@@ -1514,7 +1514,16 @@ export async function executeMcpTool(
       }
       const siteRows = await prisma.site.findMany({
         where: { id: { in: filteredSites.map((s) => s.siteId) } },
-        select: { id: true, gscProperty: true, ga4Property: true, bingProperty: true, pinned: true },
+        select: {
+          id: true,
+          gscProperty: true,
+          ga4Property: true,
+          bingProperty: true,
+          pinned: true,
+          lastSyncAt: true,
+          syncStatus: true,
+          syncError: true,
+        },
       });
       const siteMetaMap = new Map(siteRows.map((r) => [r.id, r]));
       const hostCounts = new Map<string, number>();
@@ -1530,6 +1539,14 @@ export async function executeMcpTool(
         sites: filteredSites.map((s) => {
           const meta = siteMetaMap.get(s.siteId);
           const dupCount = hostCounts.get(s.hostname) ?? 1;
+          const isStale = meta?.lastSyncAt ? Date.now() - meta.lastSyncAt.getTime() > 24 * 60 * 60 * 1000 : false;
+          const honestSyncStatus = !meta?.lastSyncAt
+            ? "NEVER_SYNCED"
+            : meta.syncError
+              ? "DEGRADED"
+              : isStale
+                ? "STALE"
+                : s.syncStatus;
           return {
             siteId: s.siteId,
             clientId: s.clientId,
@@ -1540,7 +1557,8 @@ export async function executeMcpTool(
             bingProperty: meta?.bingProperty ?? null,
             isPrimary: Boolean(meta?.pinned) || dupCount === 1 || meta?.gscProperty?.startsWith("https://") || meta?.gscProperty?.startsWith("sc-domain:"),
             ...(dupCount > 1 ? { duplicateCount: dupCount } : {}),
-            syncStatus: s.syncStatus,
+            syncStatus: honestSyncStatus,
+            lastSyncAt: meta?.lastSyncAt ? meta.lastSyncAt.toISOString() : null,
             clicks: s.current.clicks,
             clicksDeltaPct: Number(s.clicksDeltaPct.toFixed(1)),
             impressions: s.current.impressions,
