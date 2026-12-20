@@ -611,9 +611,12 @@ export async function getV4CardDetail(
     case "query-types":
     case "brand-vs-non-brand": {
       const onlyStriking = cardId === "almost-on-top";
+      const kwSource = onlyStriking
+        ? await getKeywordIntelligence(user, siteId, { days, limit: 200 })
+        : keywords;
       const list = onlyStriking
-        ? keywords.rows.filter((q) => q.weightedPosition >= 4 && q.weightedPosition <= 10)
-        : keywords.rows;
+        ? kwSource.rows.filter((q) => q.weightedPosition >= 4 && q.weightedPosition <= 10)
+        : kwSource.rows;
       const rows: V4DetailRow[] = list.map((q) => ({
         id: q.query,
         label: q.query,

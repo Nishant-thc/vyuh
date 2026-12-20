@@ -140,11 +140,15 @@ export function evaluateSiteRuleLibrary(
     });
   }
 
-  // R07-03: High traffic low conversion (GA4 >= 100 sessions, 0 key events)
+  // R07-03: High traffic low conversion (GA4 >= 100 sessions, 0 key events — only when property tracks keyEvents > 0)
   const highTrafficLowConv = fourTool.ga4.topLandingPages.filter(
     (p) => p.sessions >= 100 && p.keyEvents === 0
   );
-  if (connections.ga4Connected && highTrafficLowConv.length > 0) {
+  if (
+    connections.ga4Connected &&
+    fourTool.ga4.metrics.keyEvents > 0 &&
+    highTrafficLowConv.length > 0
+  ) {
     findings.push({
       id: "R07-03",
       ruleId: "R07-03",

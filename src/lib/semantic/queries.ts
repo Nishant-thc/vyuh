@@ -483,17 +483,17 @@ export async function getSiteOverview(
   });
 
   const currDaily = dailyTotals.filter(
-    (r) =>
-      (r.date >= win.currentStart && r.date <= win.currentEnd) ||
-      (r.date > win.currentEnd && r.isProvisional)
+    (r) => r.date >= win.currentStart && r.date <= win.currentEnd
   );
   const prevDaily = dailyTotals.filter(
     (r) => r.date >= win.previousStart && r.date <= win.previousEnd
   );
-  const preliminaryRows = currDaily.filter((r) => r.isProvisional);
+  const preliminaryRows = dailyTotals.filter(
+    (r) => r.date > win.currentEnd && r.isProvisional
+  );
   const preliminary = aggregateMetrics(preliminaryRows, { includeProvisional: true });
 
-  const current = aggregateMetrics(currDaily, { includeProvisional });
+  const current = aggregateMetrics(currDaily, { includeProvisional: true });
   const previous = aggregateMetrics(prevDaily, { includeProvisional: true });
 
   // Branded vs Non-branded + Hidden Term Gap from query facts
