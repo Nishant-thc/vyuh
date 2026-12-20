@@ -144,7 +144,7 @@ export default async function ClientOverviewPage({
       label: "Organic sessions",
       source: "ga4",
       connected: connections.ga4Connected,
-      value: formatCompact(fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions),
+      value: formatCompact(fourTool.ga4.metrics.organicSessions),
       deltaPct: fourTool.ga4.deltas.sessionsPct,
       href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
     },
@@ -201,12 +201,11 @@ export default async function ClientOverviewPage({
   const demandComponent = Math.round((i2 - i1) * ((ctr1 + ctr2) / 2));
   const ctrComponent = Math.round((ctr2 - ctr1) * ((i1 + i2) / 2));
   const totalDelta = c2 - c1;
-  const posDelta = Math.round(overview.deltas.positionDelta * 10);
+  const posShift = overview.deltas.positionDelta; // negative = improved rank
 
   const drivers = [
     { label: "Search demand", value: demandComponent },
     { label: "CTR (SERP)", value: ctrComponent },
-    { label: "Ranking shift", value: posDelta },
   ];
   const maxDriver = Math.max(...drivers.map((d) => Math.abs(d.value ?? 0)), 1);
 
@@ -215,7 +214,7 @@ export default async function ClientOverviewPage({
   const topProtect = ruleFindings.find((f) => f.lane === "Protect");
   const topAi = ruleFindings.find((f) => f.lane === "AI-first");
 
-  const orgSessions = fourTool.ga4.metrics.organicSessions || fourTool.ga4.metrics.totalSessions;
+  const orgSessions = fourTool.ga4.metrics.organicSessions;
   const engagedSessions = Math.min(
     orgSessions,
     Math.round(orgSessions * fourTool.ga4.metrics.engagementRate)
@@ -313,7 +312,7 @@ export default async function ClientOverviewPage({
             title="Takeaways"
             items={takeaways}
             footerText="Top findings across connected sources"
-            href={`/sites/${siteId}/insights`}
+            href={`/sites/${siteId}/insights?days=${days}`}
           />
         </div>
         <div className="col-span-12 lg:col-span-8 bg-white border border-[#E7E3DA] rounded-[20px] p-4">
@@ -404,6 +403,18 @@ export default async function ClientOverviewPage({
                   </div>
                 );
               })}
+              <div className="pt-1 flex items-center justify-between text-[12px] text-[#5C5B55]">
+                <span>Avg position shift</span>
+                <span
+                  className={`font-mono-label tabular-nums font-medium ${
+                    posShift <= 0 ? "text-[#17683F]" : "text-[#A3301B]"
+                  }`}
+                >
+                  {posShift === 0
+                    ? "0.0 pos"
+                    : `${posShift < 0 ? "▲" : "▼"} ${Math.abs(posShift).toFixed(1)} pos`}
+                </span>
+              </div>
             </div>
             {connections.bingConnected && (
               <div className="mt-3 pt-2.5 border-t border-[#F1EDE4] flex items-center justify-between text-[12px] text-[#5C5B55]">
@@ -521,26 +532,31 @@ export default async function ClientOverviewPage({
             badgeCls: "bg-[#E4F3EA] text-[#17683F]",
             item: topGrow,
             fallbackTitle: "Explore striking-distance queries",
-            fallbackHref: `/sites/${siteId}/keywords`,
+            fallbackHref: `/sites/${siteId}/keywords?days=${days}`,
           },
           {
             badge: "TECH · PROTECT",
             badgeCls: "bg-[#FBE8E3] text-[#A3301B]",
             item: topProtect,
             fallbackTitle: "Check pages losing clicks",
-            fallbackHref: `/sites/${siteId}/gsc`,
+            fallbackHref: `/sites/${siteId}/gsc?days=${days}`,
           },
           {
             badge: "AEO · AI-FIRST",
             badgeCls: "bg-[#EDE9FE] text-[#5B21B6]",
             item: topAi,
             fallbackTitle: "Inspect AI crawler & referral traffic",
-            fallbackHref: `/sites/${siteId}/ai`,
+            fallbackHref: `/sites/${siteId}/ai?days=${days}`,
           },
-        ].map((card) => (
+        ].map((card) => {
+          const rawHref = card.item?.href ?? card.fallbackHref;
+          const cardHref = rawHref.includes("days=")
+            ? rawHref
+            : `${rawHref}${rawHref.includes("?") ? "&" : "?"}days=${days}`;
+          return (
           <Link
             key={card.badge}
-            href={card.item?.href ?? card.fallbackHref}
+            href={cardHref}
             className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[20px] p-4 flex flex-col justify-between transition-colors"
           >
             <div>
@@ -565,7 +581,8 @@ export default async function ClientOverviewPage({
               </div>
             </div>
           </Link>
-        ))}
+          );
+        })}
       </div>
 
       {/* ROW 6 (6 + 6): Bot access heatmap + AI at a glance */}
