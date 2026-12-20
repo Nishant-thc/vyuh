@@ -194,6 +194,8 @@ model Site {
   crawlerUrlDailyFacts    CrawlerUrlDailyFact[]
   promptLibraryItems      AiPromptLibraryItem[]
   opportunities           Opportunity[]
+  pageSnapshots           PageSnapshot[]
+  pageChangeLogs          PageChangeLog[]
 
   @@index([clientId])
 }
@@ -786,10 +788,15 @@ model TrackedGroup {
   alertDropPct    Float    @default(15)
   primaryMetric   String   @default("clicks") // clicks | impressions | position | ctr
   targetCountry   String   @default("ALL") // ALL | IN | US | GB | AE | AU | CA | DE
-  targetDevice    String   @default("ALL") // ALL | MOBILE | DESKTOP | TABLET
+  targetDevice    String    @default("ALL") // ALL | MOBILE | DESKTOP | TABLET
+  contentType     String    @default("other") // blog | landing | product | category | other
+  parentId        String?
+  matchRule       String?
+  itemsMetaJson   String    @default("{}")
+  deletedAt       DateTime?
   createdByUserId String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
@@ -1065,4 +1072,69 @@ model Opportunity {
   @@unique([siteId, dedupeKey])
   @@index([siteId, bucket, priorityScore])
   @@index([siteId, status])
+}
+
+model PageSnapshot {
+  id                String   @id @default(cuid())
+  siteId            String
+  url               String
+  capturedAt        DateTime @default(now())
+  statusCode        Int
+  finalUrl          String
+  canonical         String?
+  metaRobots        String?
+  hreflangJson      String   @default("[]")
+  title             String?
+  metaDescription   String?
+  headingsJson      String   @default("[]")
+  wordCount         Int      @default(0)
+  mainBodyText      String   @default("")
+  internalLinksJson String   @default("[]")
+  externalLinksJson String   @default("[]")
+  imagesJson        String   @default("[]")
+  faqBlocksJson     String   @default("[]")
+  schemaJson        String   @default("[]")
+  contentHash       String
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, url, capturedAt])
+  @@index([siteId, capturedAt])
+}
+
+model PageChangeLog {
+  id               String   @id @default(cuid())
+  siteId           String
+  siloId           String?
+  urlsJson         String   @default("[]")
+  date             String // YYYY-MM-DD
+  category         String // re-optimisation | new_faq | schema | interlinking | title_test | content_update | technical | other
+  note             String
+  docLink          String?
+  beforeSnapshotId String?
+  afterSnapshotId  String?
+  createdByUserId  String?
+  createdAt        DateTime @default(now())
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+  @@index([siteId, siloId])
+}
+
+model McpUndoRecord {
+  id         String    @id @default(cuid())
+  orgId      String
+  userId     String
+  toolName   String
+  entityType String
+  entityId   String
+  beforeJson String?
+  afterJson  String?
+  expiresAt  DateTime
+  undoneAt   DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([expiresAt])
 }

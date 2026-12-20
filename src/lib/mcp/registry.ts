@@ -33,11 +33,14 @@ import {
 import { explainMetricChange } from "@/lib/semantic/metric-reasoning";
 import { getConnectivityStatus } from "@/lib/semantic/connectivity";
 import {
+  executeBingLiveQuery,
   executeBingSubmitUrl,
+  executeCloudflareLive,
   executeCloudflareZoneAnalytics,
   executeGa4GetMetadata,
   executeGa4LiveReport,
   executeGetPageSpeedMetrics,
+  executeGscGenerativeAi,
   executeGscInspectUrl,
   executeGscInspectUrlsBatch,
   executeGscLiveQuery,
@@ -47,7 +50,35 @@ import {
   executeRunLiveRca,
   executeWeeklySepSummary,
 } from "@/lib/mcp/live-tools";
-import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
+import { resolveAuthorizedSite, testBrandedRegex } from "@/lib/mcp/client-rules";
+import {
+  addSiloItems,
+  createSilo,
+  deleteSilo,
+  findSiloItem,
+  getSiloLive,
+  listSilos,
+  removeSiloItems,
+  updateSilo,
+} from "@/lib/mcp/silos";
+import {
+  addChangeLog,
+  detectChanges,
+  diffSnapshots,
+  listChangeLog,
+  listSnapshots,
+  takeSnapshots,
+} from "@/lib/mcp/snapshots";
+import { getImpactReport, getSiloTrend } from "@/lib/mcp/impact";
+import { getDataCoverage, runParityCheck, verifyPropertyMapping } from "@/lib/mcp/parity";
+import {
+  createClientWorkspace,
+  getConnectionHealthLive,
+  listAvailableProperties,
+  queuePropertyLinkChange,
+  updateClientWorkspace,
+} from "@/lib/mcp/workspace";
+import { executeUndoWrite } from "@/lib/mcp/undo";
 import {
   ALL_TOOL_SOURCES,
   getFourToolPortfolioOverview,
@@ -58,7 +89,7 @@ import {
 export interface McpToolDefinition {
   name: string;
   group: string;
-  accessMode: "READ_ONLY" | "APPROVAL_GATED";
+  accessMode: "READ_ONLY" | "WRITE" | "APPROVAL_GATED";
   description: string;
   inputSchema: Record<string, unknown>;
 }
@@ -567,13 +598,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       "Run a live Google Analytics 4 Data API runReport query with filtering, sorting, pagination, and optional period comparison.",
     inputSchema: {
       type: "object",
-      required: ["siteId", "startDate", "endDate", "dimensions", "metrics"],
+      required: ["siteId", "dimensions", "metrics"],
       properties: {
         siteId: { type: "string" },
         startDate: { type: "string", description: "YYYY-MM-DD or NdaysAgo" },
         endDate: { type: "string", description: "YYYY-MM-DD or today/yesterday" },
         compareStartDate: { type: "string", description: "Optional comparison start date (YYYY-MM-DD or NdaysAgo)" },
         compareEndDate: { type: "string", description: "Optional comparison end date (YYYY-MM-DD or NdaysAgo)" },
+        dateRanges: {
+          type: "array",
+          description: "Optional GA4 dateRanges array [{ startDate, endDate, name? }]; all ranges are honoured.",
+          items: { type: "object" },
+        },
+        segment: { type: "string", description: "Optional 'blog', 'landing', or siloId" },
         dimensions: { type: "array", items: { type: "string" } },
         metrics: { type: "array", items: { type: "string" } },
         dimensionFilter: {
@@ -637,9 +674,9 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "manage_client_rules",
     group: "Token Optimization · v2",
-    accessMode: "READ_ONLY",
+    accessMode: "WRITE",
     description:
-      "Get or save per-client filter rules (brandedRegex, blogPathRegex, llmChannelName, keyEventName, mainPages) once inside Vyuh.",
+      "WRITE tier (undoable): Get or save per-client filter rules (brandedRegex, blogPathRegex, landingPageRegex, llmChannelName, keyEventName, weekStartsOn, timezone, sepSheetUrl, competitors) once inside Vyuh.",
     inputSchema: {
       type: "object",
       required: ["siteId", "action"],
@@ -756,6 +793,452 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         title: { type: "string" },
         notes: { type: "string" },
       },
+    },
+  },
+  // A. Workspace, Clients & Property Mapping
+  {
+    name: "list_available_properties",
+    group: "Workspace & Property Mapping",
+    accessMode: "READ_ONLY",
+    description: "READ tier: List every GSC, GA4, Bing, and Cloudflare property reachable by agency logins and which client each is linked to.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "create_client",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Create a new client and site in Vyuh.",
+    inputSchema: {
+      type: "object",
+      required: ["name", "domain"],
+      properties: {
+        name: { type: "string" },
+        domain: { type: "string" },
+        country: { type: "string" },
+        industry: { type: "string" },
+        onboardingDate: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "update_client",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Rename, update domain/industry, or archive a client.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        siteId: { type: "string" },
+        clientId: { type: "string" },
+        name: { type: "string" },
+        domain: { type: "string" },
+        industry: { type: "string" },
+        archived: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "link_property",
+    group: "Workspace & Property Mapping",
+    accessMode: "APPROVAL_GATED",
+    description: "APPROVAL tier: Queue linking a GSC, GA4, Bing, or Cloudflare property to a site in the O+ Approval Queue.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "source", "propertyId"],
+      properties: {
+        siteId: { type: "string" },
+        source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare"] },
+        propertyId: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "unlink_property",
+    group: "Workspace & Property Mapping",
+    accessMode: "APPROVAL_GATED",
+    description: "APPROVAL tier: Queue unlinking a property from a site (history is preserved).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "source"],
+      properties: {
+        siteId: { type: "string" },
+        source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare"] },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "get_client_settings",
+    group: "Workspace & Property Mapping",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Get saved client rules, branded/blog/landing regexes, week definition, GA4 settings, sheet links, and competitors.",
+    inputSchema: { type: "object", required: ["siteId"], properties: { siteId: { type: "string" } } },
+  },
+  {
+    name: "set_client_settings",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Save client rules, branded/blog/landing regexes, week definition, GA4 settings, sheet links, and competitors.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "rules"],
+      properties: { siteId: { type: "string" }, rules: { type: "object" }, dryRun: { type: "boolean" } },
+    },
+  },
+  {
+    name: "test_branded_regex",
+    group: "Workspace & Property Mapping",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Test a branded regex (including Unicode/Hindi) against site queries and return sample matched and unmatched queries.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "regex"],
+      properties: { siteId: { type: "string" }, regex: { type: "string" }, sampleLimit: { type: "number" } },
+    },
+  },
+  {
+    name: "get_connection_health",
+    group: "Workspace & Property Mapping",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Run real live test calls per source (GSC, GA4, Bing, Cloudflare) and report actual health and errors.",
+    inputSchema: { type: "object", properties: { siteId: { type: "string" } } },
+  },
+  // B. Additional Live Passthrough
+  {
+    name: "bing_live_query",
+    group: "Bing Webmaster (Live)",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Pull live Bing Webmaster traffic, query, page, or crawl stats with date filtering.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        reportType: { type: "string", enum: ["traffic", "queries", "pages", "crawl"] },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        limit: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "cloudflare_live",
+    group: "Cloudflare (Live)",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Pull live Cloudflare edge requests, cache hit rate, bandwidth, and threats for any date range.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        days: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "gsc_generative_ai",
+    group: "Google Search Console (Live API Parity)",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Retrieve GSC Generative AI / AI Mode clicks and impressions per page where available.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        limit: { type: "number" },
+      },
+    },
+  },
+  // C. Data Correctness & Parity
+  {
+    name: "verify_property_mapping",
+    group: "Data Correctness & Parity",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Verify GSC, GA4, Bing, and Cloudflare properties match the site domain and flag duplicates.",
+    inputSchema: { type: "object", required: ["siteId"], properties: { siteId: { type: "string" } } },
+  },
+  {
+    name: "run_parity_check",
+    group: "Data Correctness & Parity",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Compare live GSC & GA4 APIs against Vyuh stored numbers for exact dates and highlight any mismatch.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "startDate", "endDate"],
+      properties: { siteId: { type: "string" }, startDate: { type: "string" }, endDate: { type: "string" } },
+    },
+  },
+  {
+    name: "get_data_coverage",
+    group: "Data Correctness & Parity",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Return first and last stored dates and day counts per source (GSC, GA4, Bing, Cloudflare).",
+    inputSchema: { type: "object", required: ["siteId"], properties: { siteId: { type: "string" } } },
+  },
+  // D. Tracked Silos
+  {
+    name: "list_silos",
+    group: "Tracked Silos",
+    accessMode: "READ_ONLY",
+    description: "READ tier: List tracked page/query silos for a site with item counts and 28-day baseline.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        type: { type: "string", enum: ["page", "query"] },
+        contentType: { type: "string", enum: ["blog", "landing", "product", "category", "other"] },
+        tag: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "get_silo",
+    group: "Tracked Silos",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Get live GSC & GA4 totals and per-item metrics for a silo.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        compareStartDate: { type: "string" },
+        compareEndDate: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "create_silo",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Create a tracked page or query silo.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "name", "type"],
+      properties: {
+        siteId: { type: "string" },
+        name: { type: "string" },
+        type: { type: "string", enum: ["page", "query"] },
+        contentType: { type: "string", enum: ["blog", "landing", "product", "category", "other"] },
+        parentId: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        matchRule: { type: "string" },
+        launchDate: { type: "string" },
+        description: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "update_silo",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Rename, retag, move, or update a silo.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        name: { type: "string" },
+        contentType: { type: "string", enum: ["blog", "landing", "product", "category", "other"] },
+        parentId: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        matchRule: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "add_silo_items",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Bulk upsert up to 1,000 URLs or queries into a silo with blog-vs-landing conflict enforcement.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId", "items"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        items: { type: "array", items: {} },
+        skipHttpCheck: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "remove_silo_items",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Remove items from a silo while preserving item metadata history.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId", "items"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        items: { type: "array", items: { type: "string" } },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "find_item",
+    group: "Tracked Silos",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Find which silos on a site contain a given URL or query.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "urlOrQuery"],
+      properties: { siteId: { type: "string" }, urlOrQuery: { type: "string" } },
+    },
+  },
+  {
+    name: "delete_silo",
+    group: "Tracked Silos",
+    accessMode: "APPROVAL_GATED",
+    description: "APPROVAL tier: Queue soft-deleting a silo in the O+ Approval Queue.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId"],
+      properties: { siteId: { type: "string" }, siloId: { type: "string" }, dryRun: { type: "boolean" } },
+    },
+  },
+  // E. Page Snapshots & Change Log
+  {
+    name: "take_snapshot",
+    group: "Snapshots & Change Log",
+    accessMode: "WRITE",
+    description: "WRITE tier (supports dryRun): Capture HTML/SEO snapshots (title, headings, canonical, schema, links, word count) for up to 100 URLs.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "urls"],
+      properties: { siteId: { type: "string" }, urls: { type: "array", items: { type: "string" } }, dryRun: { type: "boolean" } },
+    },
+  },
+  {
+    name: "list_snapshots",
+    group: "Snapshots & Change Log",
+    accessMode: "READ_ONLY",
+    description: "READ tier: List snapshot dates and content hashes for a URL.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "url"],
+      properties: { siteId: { type: "string" }, url: { type: "string" } },
+    },
+  },
+  {
+    name: "diff_snapshots",
+    group: "Snapshots & Change Log",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Field-by-field diff of titles, meta description, canonical, headings, and word count between snapshots.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "url"],
+      properties: { siteId: { type: "string" }, url: { type: "string" }, fromDate: { type: "string" }, toDate: { type: "string" } },
+    },
+  },
+  {
+    name: "detect_changes",
+    group: "Snapshots & Change Log",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Detect tracked pages whose content hash changed since a given date.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "since"],
+      properties: { siteId: { type: "string" }, siloId: { type: "string" }, since: { type: "string" } },
+    },
+  },
+  {
+    name: "add_change_log",
+    group: "Snapshots & Change Log",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Log a page/silo SEO change (re-optimisation, FAQ, schema, title test).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "date", "category", "note"],
+      properties: {
+        siteId: { type: "string" },
+        urls: { type: "array", items: { type: "string" } },
+        siloId: { type: "string" },
+        date: { type: "string" },
+        category: { type: "string" },
+        note: { type: "string" },
+        docLink: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "list_change_log",
+    group: "Snapshots & Change Log",
+    accessMode: "READ_ONLY",
+    description: "READ tier: List logged SEO changes for a site, silo, or URL.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: { siteId: { type: "string" }, siloId: { type: "string" }, url: { type: "string" }, since: { type: "string" } },
+    },
+  },
+  // F. Impact Reports
+  {
+    name: "get_impact",
+    group: "Impact Reports",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Compute before/after or since-live SEO impact (GSC, GA4, GenAI, change logs, Google updates) for any silo, URLs, or change log.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "mode"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        urls: { type: "array", items: { type: "string" } },
+        changeLogId: { type: "string" },
+        mode: { type: "string", enum: ["since_live", "before_after", "period"] },
+        windowDays: { type: "number" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        compareStartDate: { type: "string" },
+        compareEndDate: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "get_silo_trend",
+    group: "Impact Reports",
+    accessMode: "READ_ONLY",
+    description: "READ tier: Get daily or weekly GSC click/impression trend series for a tracked silo.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId", "siloId"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        grain: { type: "string", enum: ["daily", "weekly"] },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "undo_write",
+    group: "Undo & Audit",
+    accessMode: "WRITE",
+    description: "WRITE tier: Undo a previous MCP write operation using its undoToken (valid for 30 days).",
+    inputSchema: {
+      type: "object",
+      required: ["undoToken"],
+      properties: { undoToken: { type: "string" } },
     },
   },
 ];
@@ -905,7 +1388,12 @@ export async function executeMcpTool(
   clientApp = "Claude"
 ): Promise<unknown> {
   const days = typeof args.days === "number" ? args.days : 28;
-  const siteId = typeof args.siteId === "string" ? args.siteId : undefined;
+  const rawSiteId = typeof args.siteId === "string" ? args.siteId : undefined;
+  let siteId = rawSiteId;
+  if (rawSiteId && toolName !== "create_client") {
+    const resolved = await resolveAuthorizedSite(user, rawSiteId);
+    siteId = resolved.id;
+  }
   let clientId = typeof args.clientId === "string" ? args.clientId : undefined;
   let dateRange: string | null = `Last ${days}d`;
   let approvalState: string | null = null;
@@ -1573,6 +2061,178 @@ export async function executeMcpTool(
         user,
         args as Parameters<typeof executeManageAnnotations>[1]
       );
+      break;
+    }
+
+    // A. Workspace, Clients & Property Mapping
+    case "list_available_properties": {
+      result = await listAvailableProperties(user);
+      break;
+    }
+    case "create_client": {
+      result = await createClientWorkspace(user, args as Parameters<typeof createClientWorkspace>[1]);
+      break;
+    }
+    case "update_client": {
+      result = await updateClientWorkspace(user, { ...args, ...(siteId ? { siteId } : {}) } as Parameters<typeof updateClientWorkspace>[1]);
+      break;
+    }
+    case "link_property": {
+      if (!siteId) throw new Error("siteId is required");
+      approvalState = "PENDING_APPROVAL";
+      result = await queuePropertyLinkChange(user, { ...(args as Record<string, unknown>), siteId, action: "link" } as Parameters<typeof queuePropertyLinkChange>[1]);
+      break;
+    }
+    case "unlink_property": {
+      if (!siteId) throw new Error("siteId is required");
+      approvalState = "PENDING_APPROVAL";
+      result = await queuePropertyLinkChange(user, { ...(args as Record<string, unknown>), siteId, action: "unlink" } as Parameters<typeof queuePropertyLinkChange>[1]);
+      break;
+    }
+    case "get_client_settings": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await executeManageClientRules(user, { siteId, action: "get" });
+      break;
+    }
+    case "set_client_settings": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await executeManageClientRules(user, { siteId, action: "set", rules: (args.rules ?? {}) as Record<string, unknown> });
+      break;
+    }
+    case "test_branded_regex": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await testBrandedRegex(siteId, String(args.regex ?? ""), typeof args.sampleLimit === "number" ? args.sampleLimit : 15);
+      break;
+    }
+    case "get_connection_health": {
+      result = await getConnectionHealthLive(user, siteId);
+      break;
+    }
+
+    // B. Additional Live Passthrough
+    case "bing_live_query": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await executeBingLiveQuery(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof executeBingLiveQuery>[1]);
+      break;
+    }
+    case "cloudflare_live": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await executeCloudflareLive(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof executeCloudflareLive>[1]);
+      break;
+    }
+    case "gsc_generative_ai": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await executeGscGenerativeAi(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof executeGscGenerativeAi>[1]);
+      break;
+    }
+
+    // C. Data Correctness & Parity
+    case "verify_property_mapping": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await verifyPropertyMapping(user, siteId);
+      break;
+    }
+    case "run_parity_check": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await runParityCheck(user, { siteId, startDate: String(args.startDate), endDate: String(args.endDate) });
+      break;
+    }
+    case "get_data_coverage": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await getDataCoverage(user, siteId);
+      break;
+    }
+
+    // D. Tracked Silos
+    case "list_silos": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await listSilos(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof listSilos>[1]);
+      break;
+    }
+    case "get_silo": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await getSiloLive(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof getSiloLive>[1]);
+      break;
+    }
+    case "create_silo": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await createSilo(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof createSilo>[1]);
+      break;
+    }
+    case "update_silo": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await updateSilo(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof updateSilo>[1]);
+      break;
+    }
+    case "add_silo_items": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await addSiloItems(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof addSiloItems>[1]);
+      break;
+    }
+    case "remove_silo_items": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await removeSiloItems(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof removeSiloItems>[1]);
+      break;
+    }
+    case "find_item": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await findSiloItem(user, { siteId, urlOrQuery: String(args.urlOrQuery) });
+      break;
+    }
+    case "delete_silo": {
+      if (!siteId) throw new Error("siteId is required");
+      approvalState = "PENDING_APPROVAL";
+      result = await deleteSilo(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof deleteSilo>[1]);
+      break;
+    }
+
+    // E. Snapshots & Change Log
+    case "take_snapshot": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await takeSnapshots(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof takeSnapshots>[1]);
+      break;
+    }
+    case "list_snapshots": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await listSnapshots(user, { siteId, url: String(args.url) });
+      break;
+    }
+    case "diff_snapshots": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await diffSnapshots(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof diffSnapshots>[1]);
+      break;
+    }
+    case "detect_changes": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await detectChanges(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof detectChanges>[1]);
+      break;
+    }
+    case "add_change_log": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await addChangeLog(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof addChangeLog>[1]);
+      break;
+    }
+    case "list_change_log": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await listChangeLog(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof listChangeLog>[1]);
+      break;
+    }
+
+    // F. Impact Reports
+    case "get_impact": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await getImpactReport(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof getImpactReport>[1]);
+      break;
+    }
+    case "get_silo_trend": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await getSiloTrend(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof getSiloTrend>[1]);
+      break;
+    }
+
+    // Undo
+    case "undo_write": {
+      result = await executeUndoWrite(user, String(args.undoToken));
       break;
     }
 

@@ -74,6 +74,8 @@ export async function executeGscLiveQuery(
     aggregationType?: "auto" | "byPage" | "byProperty";
     dimensionFilterGroups?: unknown[];
     savedFilter?: "branded" | "non_branded" | "blogs";
+    segment?: string;
+    brandSplit?: boolean;
     rowLimit?: number;
     startRow?: number;
     includeTotals?: boolean;
@@ -84,9 +86,9 @@ export async function executeGscLiveQuery(
   const encodedProp = encodeURIComponent(site.gscProperty);
   const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedProp}/searchAnalytics/query`;
 
-  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? 1000)));
-  const startRow = Math.max(0, Number(args.startRow ?? 0));
   const dimensions = args.dimensions ?? [];
+  const rowLimit = Math.min(25_000, Math.max(1, Number(args.rowLimit ?? (dimensions.length === 0 ? 1 : 50))));
+  const startRow = Math.max(0, Number(args.startRow ?? 0));
 
   const parsedFilterGroups = parseJsonIfString<unknown[]>(args.dimensionFilterGroups);
   let filterGroups = Array.isArray(parsedFilterGroups)
@@ -114,6 +116,39 @@ export async function executeGscLiveQuery(
       filterGroups.push({
         filters: [{ dimension: "page", operator: "includingRegex", expression: blogRegex }],
       });
+    }
+  }
+
+  if (args.segment) {
+    const rules = await getClientMcpRules(site.id);
+    if (args.segment === "blog") {
+      filterGroups.push({
+        filters: [{ dimension: "page", operator: "includingRegex", expression: rules.blogPathRegex ?? "/blog" }],
+      });
+    } else if (args.segment === "landing") {
+      const expr = rules.landingPageRegex ?? (rules.landingPageUrls?.length ? rules.landingPageUrls.join("|") : null);
+      if (expr) {
+        filterGroups.push({
+          filters: [{ dimension: "page", operator: "includingRegex", expression: expr }],
+        });
+      }
+    } else {
+      const silo = await prisma.trackedGroup.findFirst({
+        where: { id: args.segment, siteId: site.id, deletedAt: null },
+      });
+      if (silo) {
+        const items = JSON.parse(silo.itemsJson) as string[];
+        if (items.length > 0) {
+          const escaped = items.slice(0, 100).map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+          filterGroups.push({
+            filters: [{
+              dimension: silo.groupType === "KEYWORD_GROUP" ? "query" : "page",
+              operator: "includingRegex",
+              expression: escaped.join("|"),
+            }],
+          });
+        }
+      }
     }
   }
 
@@ -458,12 +493,14 @@ export async function executeGa4LiveReport(
   user: AuthContext,
   args: {
     siteId: string;
-    startDate: string;
-    endDate: string;
+    startDate?: string;
+    endDate?: string;
     compareStartDate?: string;
     compareEndDate?: string;
+    dateRanges?: Array<{ startDate: string; endDate: string; name?: string }>;
     dimensions: string[];
     metrics: string[];
+    segment?: string;
     dimensionFilter?:
       | {
           fieldName: string;
@@ -490,15 +527,23 @@ export async function executeGa4LiveReport(
     ? site.ga4Property
     : `properties/${site.ga4Property}`;
 
-  const limit = Math.min(10_000, Math.max(1, Number(args.limit ?? 200)));
+  const limit = Math.min(10_000, Math.max(1, Number(args.limit ?? 50)));
   const offset = Math.max(0, Number(args.offset ?? 0));
-  const hasCompare = Boolean(args.compareStartDate && args.compareEndDate);
-  const dateRanges = hasCompare
-    ? [
-        { startDate: args.startDate, endDate: args.endDate, name: "current" },
-        { startDate: args.compareStartDate!, endDate: args.compareEndDate!, name: "previous" },
-      ]
-    : [{ startDate: args.startDate, endDate: args.endDate }];
+  const parsedDateRanges = parseJsonIfString<Array<{ startDate: string; endDate: string; name?: string }>>(args.dateRanges);
+  const dateRanges =
+    Array.isArray(parsedDateRanges) && parsedDateRanges.length > 0
+      ? parsedDateRanges.map((dr, idx) => ({
+          startDate: dr.startDate,
+          endDate: dr.endDate,
+          name: dr.name ?? (idx === 0 ? "current" : idx === 1 ? "previous" : `range_${idx}`),
+        }))
+      : args.compareStartDate && args.compareEndDate
+        ? [
+            { startDate: args.startDate ?? "28daysAgo", endDate: args.endDate ?? "yesterday", name: "current" },
+            { startDate: args.compareStartDate, endDate: args.compareEndDate, name: "previous" },
+          ]
+        : [{ startDate: args.startDate ?? "28daysAgo", endDate: args.endDate ?? "yesterday", name: "current" }];
+  const hasCompare = dateRanges.length >= 2;
 
   let ga4DimensionFilter: Record<string, unknown> | undefined;
   const parsedDf = parseJsonIfString<Record<string, unknown>>(args.dimensionFilter);
@@ -623,7 +668,7 @@ export async function executeGa4LiveReport(
         entry = { dimensions: dims, current: {}, previous: {} };
         paired.set(key, entry);
       }
-      const target = dr === "previous" ? entry.previous : entry.current;
+      const target = dr === "previous" || dr === "date_range_1" ? entry.previous : entry.current;
       for (const m of metNames) target[m] = Number(r[m] ?? 0);
     }
     comparison = Array.from(paired.values()).map((e) => {
@@ -652,8 +697,9 @@ export async function executeGa4LiveReport(
             source: "Google Analytics 4 Data API (Live)",
             property: propId,
             timeZone: meta?.timeZone ?? site.timezone,
-            dateRange: `${args.startDate} to ${args.endDate}`,
-            ...(hasCompare ? { compareRange: `${args.compareStartDate} to ${args.compareEndDate}` } : {}),
+            dateRange: `${dateRanges[0].startDate} to ${dateRanges[0].endDate}`,
+            ...(hasCompare ? { compareRange: `${dateRanges[1].startDate} to ${dateRanges[1].endDate}` } : {}),
+            dateRangesReturned: dateRanges,
             authorizedMember: user.email,
           },
         }),
@@ -1242,4 +1288,240 @@ export async function executeManageAnnotations(
     take: 50,
   });
   return { siteId: site.id, annotations: rows, googleUpdates: GOOGLE_SEARCH_UPDATES };
+}
+
+export async function executeBingLiveQuery(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    reportType?: "traffic" | "queries" | "pages" | "crawl";
+    startDate?: string;
+    endDate?: string;
+    limit?: number;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  if (!site.bingProperty) {
+    return {
+      ok: false,
+      error: {
+        code: "BING_NOT_CONNECTED",
+        message: `Site ${site.hostname} has no Bing Webmaster property linked.`,
+        retryable: false,
+        nextAction: "Call link_property with source='bing' to connect a Bing Webmaster site.",
+      },
+    };
+  }
+
+  const reportType = args.reportType ?? "traffic";
+  const endpointMap: Record<string, string> = {
+    traffic: "GetRankAndTrafficStats",
+    queries: "GetQueryStats",
+    pages: "GetPageStats",
+    crawl: "GetCrawlStats",
+  };
+  const method = endpointMap[reportType] ?? "GetRankAndTrafficStats";
+  const base = "https://ssl.bing.com/webmaster/api.svc/json";
+
+  const call = await withBingFailover<{ d?: Array<Record<string, unknown>> }>(
+    user.orgId,
+    site.bingProperty,
+    async (cred) => {
+      const qs = cred.accessToken
+        ? `siteUrl=${encodeURIComponent(site.bingProperty!)}`
+        : `siteUrl=${encodeURIComponent(site.bingProperty!)}&apikey=${encodeURIComponent((cred.apiKey ?? "").trim())}`;
+      const headers: Record<string, string> = cred.accessToken
+        ? { Authorization: `Bearer ${cred.accessToken}` }
+        : {};
+      const res = await fetch(`${base}/${method}?${qs}`, { headers });
+      if (!res.ok) throw new Error(`Bing ${method} HTTP ${res.status}`);
+      return res.json() as Promise<{ d?: Array<Record<string, unknown>> }>;
+    }
+  );
+
+  const parseBingDate = (raw: unknown): string => {
+    const m = String(raw ?? "").match(/\/Date\((\d+)/);
+    return m ? new Date(Number(m[1])).toISOString().slice(0, 10) : String(raw ?? "").slice(0, 10);
+  };
+
+  let rows = (call.result.d ?? []).map((r) => ({
+    ...r,
+    date: parseBingDate(r.Date),
+  }));
+
+  if (args.startDate) rows = rows.filter((r) => r.date >= args.startDate!);
+  if (args.endDate) rows = rows.filter((r) => r.date <= args.endDate!);
+
+  const limit = Math.min(500, Math.max(1, Number(args.limit ?? 50)));
+  const truncated = rows.length > limit;
+  const sliced = rows.slice(0, limit);
+
+  const totals =
+    reportType === "traffic" || reportType === "queries" || reportType === "pages"
+      ? {
+          clicks: rows.reduce((s, r) => s + Number((r as Record<string, unknown>).Clicks ?? 0), 0),
+          impressions: rows.reduce((s, r) => s + Number((r as Record<string, unknown>).Impressions ?? 0), 0),
+        }
+      : undefined;
+
+  return {
+    meta: {
+      source: "live",
+      provider: "Bing Webmaster API",
+      property: site.bingProperty,
+      dateRange: args.startDate && args.endDate ? `${args.startDate} to ${args.endDate}` : "API available window",
+      rowCount: sliced.length,
+      totalRows: rows.length,
+      truncated,
+    },
+    ...(totals ? { totals } : {}),
+    rows: sliced,
+  };
+}
+
+export async function executeCloudflareLive(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    startDate?: string;
+    endDate?: string;
+    days?: number;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const cfTok = await resolveCloudflareTokenForSite(user.orgId, site.id);
+  if (!cfTok?.apiToken) {
+    return {
+      ok: false,
+      error: {
+        code: "CLOUDFLARE_NOT_CONNECTED",
+        message: `Site ${site.hostname} has no Cloudflare API token configured.`,
+        retryable: false,
+        nextAction: "Connect Cloudflare on Connect Sources or via link_property.",
+      },
+    };
+  }
+
+  const endDate = args.endDate ?? new Date().toISOString().slice(0, 10);
+  const days = Math.min(90, Math.max(1, Number(args.days ?? 28)));
+  const startDate =
+    args.startDate ??
+    new Date(new Date(`${endDate}T00:00:00Z`).getTime() - (days - 1) * 86400_000)
+      .toISOString()
+      .slice(0, 10);
+
+  // Resolve matching zone
+  const zonesRes = await fetch("https://api.cloudflare.com/client/v4/zones?per_page=50", {
+    headers: { Authorization: `Bearer ${cfTok.apiToken}` },
+  });
+  const zonesJson = (await zonesRes.json()) as {
+    success?: boolean;
+    result?: Array<{ id: string; name: string }>;
+  };
+  const siteHost = normalizeHostname(site.hostname);
+  const zone = (zonesJson.result ?? []).find(
+    (z) => normalizeHostname(z.name) === siteHost || siteHost.endsWith(`.${normalizeHostname(z.name)}`)
+  );
+  if (!zone) {
+    return {
+      ok: false,
+      error: {
+        code: "CLOUDFLARE_ZONE_NOT_FOUND",
+        message: `No Cloudflare zone matching "${site.hostname}" found on the configured token.`,
+        retryable: false,
+      },
+    };
+  }
+
+  const query = `query($zoneTag: string!, $since: Date!, $until: Date!) {
+    viewer {
+      zones(filter: { zoneTag: $zoneTag }) {
+        httpRequests1dGroups(limit: 90, filter: { date_geq: $since, date_leq: $until }, orderBy: [date_ASC]) {
+          dimensions { date }
+          sum { requests cachedRequests bytes cachedBytes threats }
+        }
+      }
+    }
+  }`;
+
+  const gqlRes = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfTok.apiToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      query,
+      variables: { zoneTag: zone.id, since: startDate, until: endDate },
+    }),
+  });
+  const gqlJson = (await gqlRes.json()) as {
+    data?: {
+      viewer?: {
+        zones?: Array<{
+          httpRequests1dGroups?: Array<{
+            dimensions: { date: string };
+            sum: { requests: number; cachedRequests: number; bytes: number; cachedBytes: number; threats: number };
+          }>;
+        }>;
+      };
+    };
+  };
+
+  const groups = gqlJson.data?.viewer?.zones?.[0]?.httpRequests1dGroups ?? [];
+  const totals = groups.reduce(
+    (acc, g) => {
+      acc.requests += g.sum.requests;
+      acc.cachedRequests += g.sum.cachedRequests;
+      acc.threats += g.sum.threats;
+      return acc;
+    },
+    { requests: 0, cachedRequests: 0, threats: 0 }
+  );
+
+  return {
+    meta: {
+      source: "live",
+      provider: "Cloudflare GraphQL API",
+      zone: zone.name,
+      dateRange: `${startDate} to ${endDate}`,
+      rowCount: groups.length,
+    },
+    totals,
+    daily: groups.map((g) => ({ date: g.dimensions.date, ...g.sum })),
+  };
+}
+
+export async function executeGscGenerativeAi(
+  user: AuthContext,
+  args: { siteId: string; startDate?: string; endDate?: string; limit?: number }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const end = args.endDate ?? getLatestFinalGscDate().date;
+  const start =
+    args.startDate ??
+    new Date(new Date(`${end}T00:00:00Z`).getTime() - 27 * 86400_000).toISOString().slice(0, 10);
+
+  const rows = await prisma.gscGenerativeAiDailyFact.findMany({
+    where: { siteId: site.id, date: { gte: start, lte: end } },
+    orderBy: [{ impressions: "desc" }],
+    take: Math.min(500, Math.max(1, Number(args.limit ?? 50))),
+  });
+
+  return {
+    meta: {
+      source: rows.length > 0 ? "cache" : "unavailable",
+      dateRange: `${start} to ${end}`,
+      rowCount: rows.length,
+      note:
+        rows.length === 0
+          ? "GSC API does not currently expose AI Overviews/AI Mode breakdown for this property; sync or import Generative AI data where supported."
+          : "Stored GSC Generative AI facts",
+    },
+    totals: {
+      clicks: rows.reduce((s, r) => s + r.clicks, 0),
+      impressions: rows.reduce((s, r) => s + r.impressions, 0),
+    },
+    rows,
+  };
 }

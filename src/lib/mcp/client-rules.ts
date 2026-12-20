@@ -1,14 +1,23 @@
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
+import { createUndoToken } from "@/lib/mcp/undo";
 
 export interface ClientMcpRules {
   brandedRegex?: string;
   blogPathRegex?: string;
+  landingPageRegex?: string;
+  landingPageUrls?: string[];
   llmSourceRegex?: string;
   llmChannelName?: string;
   keyEventName?: string;
+  ga4UserMetric?: "firstUserDefaultChannelGroup" | "sessionDefaultChannelGroup";
+  customMetricFormulas?: Record<string, string>;
   mainPages?: string[];
-  weekStartsOn?: number; // 0=Sun .. 6=Sat (e.g., 6 for Sat-Fri SEP weeks, 1 for Mon-Sun)
+  weekStartsOn?: number; // 0=Sun .. 6=Sat (e.g., 5=Fri-Thu for MG/JK, 6=Sat-Fri for Nayara)
+  timezone?: string;
+  sepSheetUrl?: string;
+  monthlyReportSheetUrl?: string;
+  competitors?: string[];
   updatedAt?: string;
 }
 
@@ -134,6 +143,16 @@ export async function resolveAuthorizedSite(user: AuthContext, identifier: strin
     return exact;
   }
 
+  // If the caller passed an explicit site ID that exists in the org but isn't authorized for this user,
+  // delegate to assertSiteAccess so RBAC throws AuthorizationError (403) instead of a generic not-found Error.
+  const orgSiteById = await prisma.site.findFirst({
+    where: { id: raw, client: { orgId: user.orgId } },
+    select: { id: true },
+  });
+  if (orgSiteById) {
+    await assertSiteAccess(user, orgSiteById.id, "view_analytics");
+  }
+
   // Fuzzy suggestions
   const scored = sites
     .map((s) => {
@@ -177,28 +196,96 @@ export async function getClientMcpRules(siteId: string): Promise<ClientMcpRules>
   }
 }
 
+export function validateClientMcpRules(rules: ClientMcpRules): void {
+  const regexFields: Array<[string, string | undefined]> = [
+    ["brandedRegex", rules.brandedRegex],
+    ["blogPathRegex", rules.blogPathRegex],
+    ["landingPageRegex", rules.landingPageRegex],
+    ["llmSourceRegex", rules.llmSourceRegex],
+  ];
+  for (const [name, pattern] of regexFields) {
+    if (!pattern) continue;
+    try {
+      new RegExp(pattern, "iu");
+    } catch (e) {
+      throw new Error(`Invalid regex for ${name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (
+    rules.weekStartsOn !== undefined &&
+    (!Number.isInteger(rules.weekStartsOn) || rules.weekStartsOn < 0 || rules.weekStartsOn > 6)
+  ) {
+    throw new Error("weekStartsOn must be an integer between 0 (Sun) and 6 (Sat).");
+  }
+}
+
+export async function testBrandedRegex(siteId: string, regexPattern: string, sampleLimit = 15) {
+  let re: RegExp;
+  try {
+    re = new RegExp(regexPattern, "iu");
+  } catch (e) {
+    throw new Error(`Invalid brandedRegex: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const rows = await prisma.gscQueryFact.groupBy({
+    by: ["query"],
+    where: { siteId },
+    _sum: { clicks: true, impressions: true },
+    orderBy: { _sum: { impressions: "desc" } },
+    take: 300,
+  });
+  const matched: Array<{ query: string; clicks: number; impressions: number }> = [];
+  const unmatched: Array<{ query: string; clicks: number; impressions: number }> = [];
+  for (const r of rows) {
+    const item = {
+      query: r.query,
+      clicks: r._sum.clicks ?? 0,
+      impressions: r._sum.impressions ?? 0,
+    };
+    if (re.test(r.query)) {
+      if (matched.length < sampleLimit) matched.push(item);
+    } else if (unmatched.length < sampleLimit) {
+      unmatched.push(item);
+    }
+  }
+  return {
+    pattern: regexPattern,
+    testedCount: rows.length,
+    matchedSample: matched,
+    unmatchedSample: unmatched,
+  };
+}
+
 export async function saveClientMcpRules(
   user: AuthContext,
   siteId: string,
-  rules: ClientMcpRules
-): Promise<ClientMcpRules> {
+  rules: ClientMcpRules,
+  options?: { dryRun?: boolean }
+): Promise<ClientMcpRules & { undoToken?: string; dryRun?: boolean; before?: ClientMcpRules }> {
   await assertSiteAccess(user, siteId, "edit_rules");
+  validateClientMcpRules(rules);
+
   const existing = await prisma.sourceConnection.findFirst({
     where: { orgId: user.orgId, provider: RULES_PROVIDER, accountEmail: siteId },
   });
+  const before = existing ? await getClientMcpRules(siteId) : {};
   const merged: ClientMcpRules = {
-    ...(existing ? await getClientMcpRules(siteId) : {}),
+    ...before,
     ...rules,
     updatedAt: new Date().toISOString(),
   };
 
+  if (options?.dryRun) {
+    return { ...merged, dryRun: true, before };
+  }
+
+  let connId = existing?.id;
   if (existing) {
     await prisma.sourceConnection.update({
       where: { id: existing.id },
       data: { metadataJson: JSON.stringify(merged) },
     });
   } else {
-    await prisma.sourceConnection.create({
+    const created = await prisma.sourceConnection.create({
       data: {
         orgId: user.orgId,
         provider: RULES_PROVIDER,
@@ -209,6 +296,18 @@ export async function saveClientMcpRules(
         metadataJson: JSON.stringify(merged),
       },
     });
+    connId = created.id;
   }
-  return merged;
+
+  const undoToken = await createUndoToken({
+    orgId: user.orgId,
+    userId: user.id,
+    toolName: "set_client_settings",
+    entityType: "ClientRules",
+    entityId: connId!,
+    before: existing ? { metadataJson: existing.metadataJson } : null,
+    after: { metadataJson: JSON.stringify(merged) },
+  });
+
+  return { ...merged, undoToken };
 }

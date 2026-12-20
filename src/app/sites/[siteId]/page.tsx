@@ -2,8 +2,10 @@ import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getV4ClientBundle } from "@/lib/semantic/v4-client-data";
+import { getUnifiedSiteIntelligence } from "@/lib/semantic/unified-intelligence";
 import { evaluateSiteRuleLibrary } from "@/lib/semantic/rule-library";
 import { ClientTopBar } from "@/components/v4/ClientTopBar";
+import { CrossSourceIntelligenceSection } from "@/components/v4/CrossSourceIntelligenceSection";
 import {
   DeltaChip,
   SourceDot,
@@ -74,6 +76,7 @@ export default async function ClientOverviewPage({
   ]);
   const days = Number(sp.days ?? 28) || 28;
   const data = await getV4ClientBundle(user, siteId, days);
+  const unified = await getUnifiedSiteIntelligence(siteId, days);
 
   const ga4Daily = await prisma.ga4DailyFact.findMany({
     where: {
@@ -124,72 +127,72 @@ export default async function ClientOverviewPage({
     deltaPct?: number | null;
     href: string;
   }> = [
-    {
-      label: "Google clicks",
-      source: "gsc",
-      connected: connections.gscConnected,
-      value: formatCompact(overview.current.clicks),
-      deltaPct: overview.deltas.clicksPct,
-      href: `/sites/${siteId}/detail/search-clicks?days=${days}`,
-    },
-    {
-      label: "Bing clicks",
-      source: "bing",
-      connected: connections.bingConnected,
-      value: formatCompact(fourTool.bing.metrics.clicks),
-      deltaPct: fourTool.bing.deltas.clicksPct,
-      href: `/sites/${siteId}/detail/google-vs-bing?days=${days}`,
-    },
-    {
-      label: "Organic sessions",
-      source: "ga4",
-      connected: connections.ga4Connected,
-      value: formatCompact(fourTool.ga4.metrics.organicSessions),
-      deltaPct: fourTool.ga4.deltas.sessionsPct,
-      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
-    },
-    {
-      label: keyEventLabel,
-      source: "ga4",
-      connected: connections.ga4Connected,
-      value: formatCompact(fourTool.ga4.metrics.keyEvents),
-      deltaPct: fourTool.ga4.deltas.keyEventsPct,
-      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
-    },
-    {
-      label: "Revenue",
-      source: "ga4",
-      connected: connections.ga4Connected,
-      value:
-        fourTool.ga4.metrics.revenue > 0
-          ? `${currencySymbol}${formatCompact(fourTool.ga4.metrics.revenue)}`
-          : "—",
-      deltaPct: fourTool.ga4.deltas.revenuePct,
-      href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
-    },
-    {
-      label: "AI visits",
-      source: "ai",
-      connected: connections.ga4Connected,
-      value: formatCompact(aiVisitorsTotal),
-      href: `/sites/${siteId}/detail/ai-assistants?days=${days}`,
-    },
-    {
-      label: "AI bot reads",
-      source: "cloudflare",
-      connected: connections.cfConnected,
-      value: formatCompact(aiBotReads),
-      deltaPct: fourTool.cloudflare.deltas.requestsPct,
-      href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
-    },
-    {
-      label: "Bot error rate",
-      source: "cloudflare",
-      connected: connections.cfConnected,
-      value: `${botErrorRatePct}%`,
-      href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
-    },
-  ];
+      {
+        label: "Google clicks",
+        source: "gsc",
+        connected: connections.gscConnected,
+        value: formatCompact(overview.current.clicks),
+        deltaPct: overview.deltas.clicksPct,
+        href: `/sites/${siteId}/detail/search-clicks?days=${days}`,
+      },
+      {
+        label: "Bing clicks",
+        source: "bing",
+        connected: connections.bingConnected,
+        value: formatCompact(fourTool.bing.metrics.clicks),
+        deltaPct: fourTool.bing.deltas.clicksPct,
+        href: `/sites/${siteId}/detail/google-vs-bing?days=${days}`,
+      },
+      {
+        label: "Organic sessions",
+        source: "ga4",
+        connected: connections.ga4Connected,
+        value: formatCompact(fourTool.ga4.metrics.organicSessions),
+        deltaPct: fourTool.ga4.deltas.sessionsPct,
+        href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
+      },
+      {
+        label: keyEventLabel,
+        source: "ga4",
+        connected: connections.ga4Connected,
+        value: formatCompact(fourTool.ga4.metrics.keyEvents),
+        deltaPct: fourTool.ga4.deltas.keyEventsPct,
+        href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
+      },
+      {
+        label: "Revenue",
+        source: "ga4",
+        connected: connections.ga4Connected,
+        value:
+          fourTool.ga4.metrics.revenue > 0
+            ? `${currencySymbol}${formatCompact(fourTool.ga4.metrics.revenue)}`
+            : "—",
+        deltaPct: fourTool.ga4.deltas.revenuePct,
+        href: `/sites/${siteId}/detail/where-visitors-come-from?days=${days}`,
+      },
+      {
+        label: "AI visits",
+        source: "ai",
+        connected: connections.ga4Connected,
+        value: formatCompact(aiVisitorsTotal),
+        href: `/sites/${siteId}/detail/ai-assistants?days=${days}`,
+      },
+      {
+        label: "AI bot reads",
+        source: "cloudflare",
+        connected: connections.cfConnected,
+        value: formatCompact(aiBotReads),
+        deltaPct: fourTool.cloudflare.deltas.requestsPct,
+        href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
+      },
+      {
+        label: "Bot error rate",
+        source: "cloudflare",
+        connected: connections.cfConnected,
+        value: `${botErrorRatePct}%`,
+        href: `/sites/${siteId}/detail/can-bots-open?days=${days}`,
+      },
+    ];
 
   // Exact midpoint click change decomposition for "Why it moved" (Google-only)
   const c1 = overview.previous.clicks;
@@ -406,9 +409,8 @@ export default async function ClientOverviewPage({
               <div className="pt-1 flex items-center justify-between text-[12px] text-[#5C5B55]">
                 <span>Avg position shift</span>
                 <span
-                  className={`font-mono-label tabular-nums font-medium ${
-                    posShift <= 0 ? "text-[#17683F]" : "text-[#A3301B]"
-                  }`}
+                  className={`font-mono-label tabular-nums font-medium ${posShift <= 0 ? "text-[#17683F]" : "text-[#A3301B]"
+                    }`}
                 >
                   {posShift === 0
                     ? "0.0 pos"
@@ -554,33 +556,33 @@ export default async function ClientOverviewPage({
             ? rawHref
             : `${rawHref}${rawHref.includes("?") ? "&" : "?"}days=${days}`;
           return (
-          <Link
-            key={card.badge}
-            href={cardHref}
-            className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[20px] p-4 flex flex-col justify-between transition-colors"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-block font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full ${card.badgeCls}`}
-                >
-                  {card.badge}
-                </span>
-                <span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>
+            <Link
+              key={card.badge}
+              href={cardHref}
+              className="bg-white border border-[#E7E3DA] hover:border-[#CFC9BC] rounded-[20px] p-4 flex flex-col justify-between transition-colors"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-block font-mono-label text-[10px] uppercase px-2.5 py-0.5 rounded-full ${card.badgeCls}`}
+                  >
+                    {card.badge}
+                  </span>
+                  <span className="font-mono-label text-[10px] text-[#6B6A64]">Vyuh-only</span>
+                </div>
+                <h3 className="mt-2.5 text-[14px] font-semibold text-[#141413]">
+                  {card.item?.title ?? card.fallbackTitle}
+                </h3>
               </div>
-              <h3 className="mt-2.5 text-[14px] font-semibold text-[#141413]">
-                {card.item?.title ?? card.fallbackTitle}
-              </h3>
-            </div>
-            <div className="mt-3">
-              <div className="font-doto text-[26px] font-black leading-none text-[#141413]">
-                {card.item ? formatCompact(card.item.metricValue) : "—"}
+              <div className="mt-3">
+                <div className="font-doto text-[26px] font-black leading-none text-[#141413]">
+                  {card.item ? formatCompact(card.item.metricValue) : "—"}
+                </div>
+                <div className="mt-1.5 font-mono-label text-[11px] text-[#6B6A64]">
+                  {card.item ? `${card.item.metricLabel} · ${card.item.effort}` : "Open tab →"}
+                </div>
               </div>
-              <div className="mt-1.5 font-mono-label text-[11px] text-[#6B6A64]">
-                {card.item ? `${card.item.metricLabel} · ${card.item.effort}` : "Open tab →"}
-              </div>
-            </div>
-          </Link>
+            </Link>
           );
         })}
       </div>
@@ -681,6 +683,9 @@ export default async function ClientOverviewPage({
           </V4Card>
         </div>
       </div>
+
+      {/* ROW 7.5: Unified 4-Source Cross-Intelligence */}
+      <CrossSourceIntelligenceSection data={unified} />
 
       {/* ROW 8 (12): Bottom Health Strip */}
       <Link
