@@ -60,6 +60,7 @@ import {
   listSilos,
   removeSiloItems,
   updateSilo,
+  updateSiloItems,
 } from "@/lib/mcp/silos";
 import {
   addChangeLog,
@@ -72,10 +73,15 @@ import {
 import { getImpactReport, getSiloTrend } from "@/lib/mcp/impact";
 import { getDataCoverage, runParityCheck, verifyPropertyMapping } from "@/lib/mcp/parity";
 import {
+  addSiteToClient,
+  approveMcpRequest,
   createClientWorkspace,
   getConnectionHealthLive,
+  listApprovalRequests,
   listAvailableProperties,
+  queueClientOrSiteDelete,
   queuePropertyLinkChange,
+  resyncSiteSources,
   updateClientWorkspace,
 } from "@/lib/mcp/workspace";
 import { executeUndoWrite } from "@/lib/mcp/undo";
@@ -807,13 +813,14 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "create_client",
     group: "Workspace & Property Mapping",
     accessMode: "WRITE",
-    description: "WRITE tier (undoable, supports dryRun): Create a new client and site in Vyuh.",
+    description: "WRITE tier (undoable, supports dryRun): Create a new client and one or more sites (domains[]) in Vyuh.",
     inputSchema: {
       type: "object",
-      required: ["name", "domain"],
+      required: ["name"],
       properties: {
         name: { type: "string" },
         domain: { type: "string" },
+        domains: { type: "array", items: { type: "string" } },
         country: { type: "string" },
         industry: { type: "string" },
         onboardingDate: { type: "string" },
@@ -825,7 +832,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "update_client",
     group: "Workspace & Property Mapping",
     accessMode: "WRITE",
-    description: "WRITE tier (undoable, supports dryRun): Rename, update domain/industry, or archive a client.",
+    description: "WRITE tier (undoable, supports dryRun): Rename, merge sites under one client (mergeSiteIds or domains[]), update industry, or archive.",
     inputSchema: {
       type: "object",
       properties: {
@@ -833,6 +840,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         clientId: { type: "string" },
         name: { type: "string" },
         domain: { type: "string" },
+        domains: { type: "array", items: { type: "string" } },
+        mergeSiteIds: { type: "array", items: { type: "string" } },
         industry: { type: "string" },
         archived: { type: "boolean" },
         dryRun: { type: "boolean" },
@@ -840,10 +849,43 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "delete_client",
+    group: "Workspace & Property Mapping",
+    accessMode: "APPROVAL_GATED",
+    description: "APPROVAL tier: Soft-delete/archive a client (pass autoApprove: true if OWNER/ADMIN, or approve via approve_request).",
+    inputSchema: {
+      type: "object",
+      required: ["clientId"],
+      properties: { clientId: { type: "string" }, autoApprove: { type: "boolean" }, dryRun: { type: "boolean" } },
+    },
+  },
+  {
+    name: "add_site",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Add a site/hostname under an existing client.",
+    inputSchema: {
+      type: "object",
+      required: ["clientId", "hostname"],
+      properties: { clientId: { type: "string" }, hostname: { type: "string" }, gscProperty: { type: "string" }, dryRun: { type: "boolean" } },
+    },
+  },
+  {
+    name: "remove_site",
+    group: "Workspace & Property Mapping",
+    accessMode: "APPROVAL_GATED",
+    description: "APPROVAL tier: Remove/archive a site (pass autoApprove: true if OWNER/ADMIN, or approve via approve_request).",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: { siteId: { type: "string" }, autoApprove: { type: "boolean" }, dryRun: { type: "boolean" } },
+    },
+  },
+  {
     name: "link_property",
     group: "Workspace & Property Mapping",
     accessMode: "APPROVAL_GATED",
-    description: "APPROVAL tier: Queue linking a GSC, GA4, Bing, or Cloudflare property to a site in the O+ Approval Queue.",
+    description: "APPROVAL tier: Link a GSC, GA4 (with optional streamId), Bing, or Cloudflare property to a site. Pass autoApprove: true if OWNER/ADMIN, or approve via approve_request.",
     inputSchema: {
       type: "object",
       required: ["siteId", "source", "propertyId"],
@@ -851,6 +893,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         siteId: { type: "string" },
         source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare"] },
         propertyId: { type: "string" },
+        streamId: { type: "string" },
+        autoApprove: { type: "boolean" },
         dryRun: { type: "boolean" },
       },
     },
@@ -859,15 +903,51 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "unlink_property",
     group: "Workspace & Property Mapping",
     accessMode: "APPROVAL_GATED",
-    description: "APPROVAL tier: Queue unlinking a property from a site (history is preserved).",
+    description: "APPROVAL tier: Unlink a property from a site (history preserved). Pass autoApprove: true if OWNER/ADMIN, or approve via approve_request.",
     inputSchema: {
       type: "object",
       required: ["siteId", "source"],
       properties: {
         siteId: { type: "string" },
         source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare"] },
+        autoApprove: { type: "boolean" },
         dryRun: { type: "boolean" },
       },
+    },
+  },
+  {
+    name: "resync_site",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier: Force a fresh live sync from GSC, GA4, Bing, and/or Cloudflare for a site.",
+    inputSchema: {
+      type: "object",
+      required: ["siteId"],
+      properties: {
+        siteId: { type: "string" },
+        source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare", "all"] },
+      },
+    },
+  },
+  {
+    name: "list_approval_requests",
+    group: "Workspace & Property Mapping",
+    accessMode: "READ_ONLY",
+    description: "READ tier: List pending or processed MCP approval requests.",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string", enum: ["PENDING", "EXECUTED", "REJECTED"] } },
+    },
+  },
+  {
+    name: "approve_request",
+    group: "Workspace & Property Mapping",
+    accessMode: "WRITE",
+    description: "WRITE tier (OWNER/ADMIN): Approve and immediately execute (or reject) a pending MCP approval request.",
+    inputSchema: {
+      type: "object",
+      required: ["requestId"],
+      properties: { requestId: { type: "string" }, action: { type: "string", enum: ["approve", "reject"] } },
     },
   },
   {
@@ -1006,7 +1086,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description: "READ tier: Get live GSC & GA4 totals and per-item metrics for a silo.",
     inputSchema: {
       type: "object",
-      required: ["siteId", "siloId"],
+      required: ["siloId"],
       properties: {
         siteId: { type: "string" },
         siloId: { type: "string" },
@@ -1046,7 +1126,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description: "WRITE tier (undoable, supports dryRun): Rename, retag, move, or update a silo.",
     inputSchema: {
       type: "object",
-      required: ["siteId", "siloId"],
+      required: ["siloId"],
       properties: {
         siteId: { type: "string" },
         siloId: { type: "string" },
@@ -1063,15 +1143,31 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "add_silo_items",
     group: "Tracked Silos",
     accessMode: "WRITE",
-    description: "WRITE tier (undoable, supports dryRun): Bulk upsert up to 1,000 URLs or queries into a silo with blog-vs-landing conflict enforcement.",
+    description: "WRITE tier (undoable, supports dryRun): Bulk upsert up to 1,000 URLs or queries into a silo with blog-vs-landing conflict enforcement and auto-snapshot.",
     inputSchema: {
       type: "object",
-      required: ["siteId", "siloId", "items"],
+      required: ["siloId", "items"],
       properties: {
         siteId: { type: "string" },
         siloId: { type: "string" },
         items: { type: "array", items: {} },
         skipHttpCheck: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "update_silo_items",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description: "WRITE tier (undoable, supports dryRun): Update targetKeywords, goLiveDate, deliverableType, docLink, or status for existing items in a silo.",
+    inputSchema: {
+      type: "object",
+      required: ["siloId", "items"],
+      properties: {
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        items: { type: "array", items: {} },
         dryRun: { type: "boolean" },
       },
     },
@@ -1083,7 +1179,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     description: "WRITE tier (undoable, supports dryRun): Remove items from a silo while preserving item metadata history.",
     inputSchema: {
       type: "object",
-      required: ["siteId", "siloId", "items"],
+      required: ["siloId", "items"],
       properties: {
         siteId: { type: "string" },
         siloId: { type: "string" },
@@ -2077,16 +2173,44 @@ export async function executeMcpTool(
       result = await updateClientWorkspace(user, { ...args, ...(siteId ? { siteId } : {}) } as Parameters<typeof updateClientWorkspace>[1]);
       break;
     }
+    case "delete_client": {
+      approvalState = args.autoApprove ? "EXECUTED" : "PENDING_APPROVAL";
+      result = await queueClientOrSiteDelete(user, { ...(args as Record<string, unknown>), actionType: "DELETE_CLIENT" } as Parameters<typeof queueClientOrSiteDelete>[1]);
+      break;
+    }
+    case "add_site": {
+      result = await addSiteToClient(user, args as Parameters<typeof addSiteToClient>[1]);
+      break;
+    }
+    case "remove_site": {
+      if (!siteId) throw new Error("siteId is required");
+      approvalState = args.autoApprove ? "EXECUTED" : "PENDING_APPROVAL";
+      result = await queueClientOrSiteDelete(user, { ...(args as Record<string, unknown>), siteId, actionType: "REMOVE_SITE" } as Parameters<typeof queueClientOrSiteDelete>[1]);
+      break;
+    }
     case "link_property": {
       if (!siteId) throw new Error("siteId is required");
-      approvalState = "PENDING_APPROVAL";
+      approvalState = args.autoApprove ? "EXECUTED" : "PENDING_APPROVAL";
       result = await queuePropertyLinkChange(user, { ...(args as Record<string, unknown>), siteId, action: "link" } as Parameters<typeof queuePropertyLinkChange>[1]);
       break;
     }
     case "unlink_property": {
       if (!siteId) throw new Error("siteId is required");
-      approvalState = "PENDING_APPROVAL";
+      approvalState = args.autoApprove ? "EXECUTED" : "PENDING_APPROVAL";
       result = await queuePropertyLinkChange(user, { ...(args as Record<string, unknown>), siteId, action: "unlink" } as Parameters<typeof queuePropertyLinkChange>[1]);
+      break;
+    }
+    case "resync_site": {
+      if (!siteId) throw new Error("siteId is required");
+      result = await resyncSiteSources(user, { siteId, source: args.source as Parameters<typeof resyncSiteSources>[1]["source"] });
+      break;
+    }
+    case "list_approval_requests": {
+      result = await listApprovalRequests(user, typeof args.status === "string" ? args.status : undefined);
+      break;
+    }
+    case "approve_request": {
+      result = await approveMcpRequest(user, args as Parameters<typeof approveMcpRequest>[1]);
       break;
     }
     case "get_client_settings": {
@@ -2150,8 +2274,7 @@ export async function executeMcpTool(
       break;
     }
     case "get_silo": {
-      if (!siteId) throw new Error("siteId is required");
-      result = await getSiloLive(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof getSiloLive>[1]);
+      result = await getSiloLive(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof getSiloLive>[1]);
       break;
     }
     case "create_silo": {
@@ -2160,18 +2283,19 @@ export async function executeMcpTool(
       break;
     }
     case "update_silo": {
-      if (!siteId) throw new Error("siteId is required");
-      result = await updateSilo(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof updateSilo>[1]);
+      result = await updateSilo(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof updateSilo>[1]);
       break;
     }
     case "add_silo_items": {
-      if (!siteId) throw new Error("siteId is required");
-      result = await addSiloItems(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof addSiloItems>[1]);
+      result = await addSiloItems(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof addSiloItems>[1]);
+      break;
+    }
+    case "update_silo_items": {
+      result = await updateSiloItems(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof updateSiloItems>[1]);
       break;
     }
     case "remove_silo_items": {
-      if (!siteId) throw new Error("siteId is required");
-      result = await removeSiloItems(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof removeSiloItems>[1]);
+      result = await removeSiloItems(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof removeSiloItems>[1]);
       break;
     }
     case "find_item": {
@@ -2180,9 +2304,8 @@ export async function executeMcpTool(
       break;
     }
     case "delete_silo": {
-      if (!siteId) throw new Error("siteId is required");
       approvalState = "PENDING_APPROVAL";
-      result = await deleteSilo(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof deleteSilo>[1]);
+      result = await deleteSilo(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof deleteSilo>[1]);
       break;
     }
 

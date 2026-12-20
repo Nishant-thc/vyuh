@@ -2,8 +2,22 @@ import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { resolveAuthorizedSite, getClientMcpRules, resolveDatePreset } from "@/lib/mcp/client-rules";
 import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
+import { approveMcpRequest } from "@/lib/mcp/workspace";
 import { executeGscLiveQuery, executeGa4LiveReport } from "@/lib/mcp/live-tools";
+import { takeSnapshots } from "@/lib/mcp/snapshots";
 import { normalizeHostname } from "@/lib/connectors/property-matcher";
+
+async function resolveSiteForSilo(user: AuthContext, siloId: string, siteId?: string) {
+  if (siteId) return resolveAuthorizedSite(user, siteId);
+  const row = await prisma.trackedGroup.findFirst({
+    where: { id: siloId, deletedAt: null },
+    select: { siteId: true },
+  });
+  if (!row) {
+    throw new Error(`Silo "${siloId}" not found.`);
+  }
+  return resolveAuthorizedSite(user, row.siteId);
+}
 
 export type SiloType = "page" | "query";
 export type SiloContentType = "blog" | "landing" | "product" | "category" | "other";
@@ -130,7 +144,7 @@ export async function listSilos(
 export async function getSiloLive(
   user: AuthContext,
   args: {
-    siteId: string;
+    siteId?: string;
     siloId: string;
     startDate?: string;
     endDate?: string;
@@ -138,7 +152,7 @@ export async function getSiloLive(
     compareEndDate?: string;
   }
 ) {
-  const site = await resolveAuthorizedSite(user, args.siteId);
+  const site = await resolveSiteForSilo(user, args.siloId, args.siteId);
   const silo = await prisma.trackedGroup.findFirst({
     where: { id: args.siloId, siteId: site.id, deletedAt: null },
   });
@@ -363,7 +377,7 @@ export async function createSilo(
 export async function updateSilo(
   user: AuthContext,
   args: {
-    siteId: string;
+    siteId?: string;
     siloId: string;
     name?: string;
     contentType?: SiloContentType;
@@ -374,7 +388,7 @@ export async function updateSilo(
     dryRun?: boolean;
   }
 ) {
-  const site = await resolveAuthorizedSite(user, args.siteId);
+  const site = await resolveSiteForSilo(user, args.siloId, args.siteId);
   await assertSiteAccess(user, site.id, "edit_rules");
   const existing = await prisma.trackedGroup.findFirst({
     where: { id: args.siloId, siteId: site.id, deletedAt: null },
@@ -417,14 +431,14 @@ export async function updateSilo(
 export async function addSiloItems(
   user: AuthContext,
   args: {
-    siteId: string;
+    siteId?: string;
     siloId: string;
     items: Array<string | ({ url?: string; query?: string } & SiloItemMeta)>;
     skipHttpCheck?: boolean;
     dryRun?: boolean;
   }
 ) {
-  const site = await resolveAuthorizedSite(user, args.siteId);
+  const site = await resolveSiteForSilo(user, args.siloId, args.siteId);
   await assertSiteAccess(user, site.id, "edit_rules");
   const silo = await prisma.trackedGroup.findFirst({
     where: { id: args.siloId, siteId: site.id, deletedAt: null },
@@ -560,6 +574,14 @@ export async function addSiloItems(
     after: nextRecord,
   });
 
+  // Automatically capture initial snapshot for newly added page URLs (best-effort)
+  if (siloType === "page" && added.length > 0 && !args.skipHttpCheck) {
+    const httpUrls = added.filter((u) => u.startsWith("http")).slice(0, 20);
+    if (httpUrls.length > 0) {
+      await takeSnapshots(user, { siteId: site.id, urls: httpUrls }).catch(() => null);
+    }
+  }
+
   return {
     ok: true,
     undoToken,
@@ -574,11 +596,23 @@ export async function addSiloItems(
   };
 }
 
+export async function updateSiloItems(
+  user: AuthContext,
+  args: {
+    siteId?: string;
+    siloId: string;
+    items: Array<{ url?: string; query?: string } & SiloItemMeta>;
+    dryRun?: boolean;
+  }
+) {
+  return addSiloItems(user, { ...args, skipHttpCheck: true });
+}
+
 export async function removeSiloItems(
   user: AuthContext,
-  args: { siteId: string; siloId: string; items: string[]; dryRun?: boolean }
+  args: { siteId?: string; siloId: string; items: string[]; dryRun?: boolean }
 ) {
-  const site = await resolveAuthorizedSite(user, args.siteId);
+  const site = await resolveSiteForSilo(user, args.siloId, args.siteId);
   await assertSiteAccess(user, site.id, "edit_rules");
   const silo = await prisma.trackedGroup.findFirst({
     where: { id: args.siloId, siteId: site.id, deletedAt: null },
@@ -656,9 +690,9 @@ export async function findSiloItem(
 
 export async function deleteSilo(
   user: AuthContext,
-  args: { siteId: string; siloId: string; dryRun?: boolean }
+  args: { siteId?: string; siloId: string; autoApprove?: boolean; dryRun?: boolean }
 ) {
-  const site = await resolveAuthorizedSite(user, args.siteId);
+  const site = await resolveSiteForSilo(user, args.siloId, args.siteId);
   await assertSiteAccess(user, site.id, "edit_rules");
   const silo = await prisma.trackedGroup.findFirst({
     where: { id: args.siloId, siteId: site.id, deletedAt: null },
@@ -682,6 +716,10 @@ export async function deleteSilo(
       status: "PENDING",
     },
   });
+
+  if (args.autoApprove && (user.role === "OWNER" || user.role === "ADMIN")) {
+    return approveMcpRequest(user, { requestId: approval.id, action: "approve" });
+  }
 
   return {
     ok: true,

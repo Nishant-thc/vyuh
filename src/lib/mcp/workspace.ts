@@ -3,9 +3,9 @@ import type { AuthContext } from "@/lib/auth/rbac";
 import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
 import { withGoogleFailover, withBingFailover, resolveCloudflareTokenForSite } from "@/lib/connectors/credential-resolver";
-import { listGoogleProperties } from "@/lib/connectors/google";
-import { listBingSitesWithBearer, verifyBingApiKeyAndListSites } from "@/lib/connectors/bing";
-import { verifyCloudflareTokenAndListZones } from "@/lib/connectors/cloudflare";
+import { listGoogleProperties, syncLiveGa4ForSite, syncLiveGscForSite } from "@/lib/connectors/google";
+import { listBingSitesWithBearer, syncLiveBingForSite, verifyBingApiKeyAndListSites } from "@/lib/connectors/bing";
+import { syncLiveCloudflareZoneAnalytics, verifyCloudflareTokenAndListZones } from "@/lib/connectors/cloudflare";
 import { normalizeHostname } from "@/lib/connectors/property-matcher";
 
 export async function listAvailableProperties(user: AuthContext) {
@@ -112,18 +112,29 @@ export async function createClientWorkspace(
   user: AuthContext,
   args: {
     name: string;
-    domain: string;
+    domain?: string;
+    domains?: string[];
     country?: string;
     industry?: string;
     onboardingDate?: string;
     dryRun?: boolean;
   }
 ) {
-  const host = normalizeHostname(args.domain);
-  const slug = `${host.replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36)}`;
+  const domainList = Array.from(
+    new Set([...(args.domains ?? []), ...(args.domain ? [args.domain] : [])].map((d) => normalizeHostname(d)).filter(Boolean))
+  );
+  if (domainList.length === 0) {
+    return mcpStructuredError("MISSING_DOMAIN", "Provide domain or domains[] when creating a client.");
+  }
+  const primaryHost = domainList[0];
+  const slug = `${primaryHost.replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36)}`;
 
   if (args.dryRun) {
-    return { ok: true, dryRun: true, wouldCreate: { name: args.name, domain: host, slug, industry: args.industry } };
+    return {
+      ok: true,
+      dryRun: true,
+      wouldCreate: { name: args.name, domains: domainList, slug, industry: args.industry },
+    };
   }
 
   const client = await prisma.client.create({
@@ -132,17 +143,24 @@ export async function createClientWorkspace(
       name: args.name.trim(),
       slug,
       industry: args.industry ?? null,
-      brandBookJson: JSON.stringify({ country: args.country ?? "IN", onboardingDate: args.onboardingDate ?? new Date().toISOString().slice(0, 10) }),
+      brandBookJson: JSON.stringify({
+        country: args.country ?? "IN",
+        onboardingDate: args.onboardingDate ?? new Date().toISOString().slice(0, 10),
+      }),
     },
   });
 
-  const site = await prisma.site.create({
-    data: {
-      clientId: client.id,
-      hostname: host,
-      gscProperty: `https://${host}/`,
-    },
-  });
+  const sites = [];
+  for (const host of domainList) {
+    const s = await prisma.site.create({
+      data: {
+        clientId: client.id,
+        hostname: host,
+        gscProperty: `https://${host}/`,
+      },
+    });
+    sites.push(s);
+  }
 
   const undoToken = await createUndoToken({
     orgId: user.orgId,
@@ -151,10 +169,10 @@ export async function createClientWorkspace(
     entityType: "Client",
     entityId: client.id,
     before: null,
-    after: { client, site },
+    after: { client, sites },
   });
 
-  return { ok: true, undoToken, client, site };
+  return { ok: true, undoToken, client, site: sites[0], sites };
 }
 
 export async function updateClientWorkspace(
@@ -164,6 +182,8 @@ export async function updateClientWorkspace(
     clientId?: string;
     name?: string;
     domain?: string;
+    domains?: string[];
+    mergeSiteIds?: string[];
     industry?: string;
     archived?: boolean;
     dryRun?: boolean;
@@ -180,7 +200,14 @@ export async function updateClientWorkspace(
   }
 
   const existing = await prisma.client.findFirst({
-    where: { id: targetClientId, orgId: user.orgId },
+    where: {
+      orgId: user.orgId,
+      OR: [
+        { id: targetClientId },
+        { slug: targetClientId },
+        { name: { equals: targetClientId, mode: "insensitive" } },
+      ],
+    },
   });
   if (!existing) {
     return mcpStructuredError("CLIENT_NOT_FOUND", `Client "${targetClientId}" not found.`);
@@ -206,6 +233,31 @@ export async function updateClientWorkspace(
     });
   }
 
+  // Merge existing sites by ID or domain hostname under this client
+  const mergedSites: string[] = [];
+  const toMerge = [...(args.mergeSiteIds ?? []), ...(args.domains ?? [])];
+  for (const ident of toMerge) {
+    const norm = normalizeHostname(ident);
+    const match = await prisma.site.findFirst({
+      where: {
+        client: { orgId: user.orgId },
+        OR: [{ id: ident }, { hostname: norm }],
+      },
+    });
+    if (match && match.clientId !== existing.id) {
+      await prisma.site.update({
+        where: { id: match.id },
+        data: { clientId: existing.id },
+      });
+      mergedSites.push(`${match.hostname} (${match.id})`);
+    } else if (!match && args.domains?.includes(ident)) {
+      const created = await prisma.site.create({
+        data: { clientId: existing.id, hostname: norm, gscProperty: `https://${norm}/` },
+      });
+      mergedSites.push(`${created.hostname} (${created.id})`);
+    }
+  }
+
   const undoToken = await createUndoToken({
     orgId: user.orgId,
     userId: user.id,
@@ -216,7 +268,204 @@ export async function updateClientWorkspace(
     after: updated,
   });
 
-  return { ok: true, undoToken, client: updated };
+  return { ok: true, undoToken, client: updated, mergedSites };
+}
+
+export async function addSiteToClient(
+  user: AuthContext,
+  args: { clientId: string; hostname: string; gscProperty?: string; dryRun?: boolean }
+) {
+  const client = await prisma.client.findFirst({
+    where: {
+      orgId: user.orgId,
+      OR: [
+        { id: args.clientId },
+        { slug: args.clientId },
+        { name: { equals: args.clientId, mode: "insensitive" } },
+      ],
+    },
+  });
+  if (!client) {
+    return mcpStructuredError("CLIENT_NOT_FOUND", `Client "${args.clientId}" not found.`);
+  }
+  const host = normalizeHostname(args.hostname);
+  if (args.dryRun) {
+    return { ok: true, dryRun: true, wouldAddSite: { clientId: client.id, hostname: host } };
+  }
+  const site = await prisma.site.create({
+    data: {
+      clientId: client.id,
+      hostname: host,
+      gscProperty: args.gscProperty ?? `https://${host}/`,
+    },
+  });
+  const undoToken = await createUndoToken({
+    orgId: user.orgId,
+    userId: user.id,
+    toolName: "add_site",
+    entityType: "Site",
+    entityId: site.id,
+    before: null,
+    after: site,
+  });
+  return { ok: true, undoToken, site };
+}
+
+async function applyApprovalPayload(user: AuthContext, actionType: string, payload: Record<string, unknown>) {
+  const siteId = typeof payload.siteId === "string" ? payload.siteId : undefined;
+  const source = typeof payload.source === "string" ? payload.source : undefined;
+  const propertyId = typeof payload.propertyId === "string" ? payload.propertyId : null;
+
+  if (actionType.startsWith("LINK_") && siteId && source) {
+    const data: Record<string, unknown> = {};
+    if (source === "gsc") data.gscProperty = propertyId;
+    if (source === "ga4") data.ga4Property = propertyId?.replace(/^properties\//i, "");
+    if (source === "bing") data.bingProperty = propertyId;
+    if (source === "cloudflare") data.logServerType = "CLOUDFLARE";
+    const updated = await prisma.site.update({ where: { id: siteId }, data });
+    return { executed: true, site: updated };
+  }
+  if (actionType.startsWith("UNLINK_") && siteId && source) {
+    const data: Record<string, unknown> = {};
+    if (source === "ga4") data.ga4Property = null;
+    if (source === "bing") data.bingProperty = null;
+    if (source === "cloudflare") data.logServerType = null;
+    const updated = await prisma.site.update({ where: { id: siteId }, data });
+    return { executed: true, site: updated };
+  }
+  if (actionType === "DELETE_SILO" && typeof payload.siloId === "string") {
+    const updated = await prisma.trackedGroup.update({
+      where: { id: payload.siloId },
+      data: { deletedAt: new Date() },
+    });
+    return { executed: true, deletedSiloId: updated.id };
+  }
+  if (actionType === "DELETE_CLIENT" && typeof payload.clientId === "string") {
+    const updated = await prisma.client.update({
+      where: { id: payload.clientId },
+      data: { groupName: "Archived" },
+    });
+    await prisma.site.updateMany({
+      where: { clientId: payload.clientId },
+      data: { status: "ARCHIVED" },
+    });
+    return { executed: true, archivedClientId: updated.id };
+  }
+  if (actionType === "REMOVE_SITE" && siteId) {
+    const updated = await prisma.site.update({
+      where: { id: siteId },
+      data: { status: "ARCHIVED" },
+    });
+    return { executed: true, removedSiteId: updated.id };
+  }
+  void user;
+  return { executed: false };
+}
+
+export async function queueClientOrSiteDelete(
+  user: AuthContext,
+  args: { actionType: "DELETE_CLIENT" | "REMOVE_SITE"; clientId?: string; siteId?: string; autoApprove?: boolean; dryRun?: boolean }
+) {
+  let targetClientId = args.clientId;
+  let targetSiteId = args.siteId;
+  let summary = "";
+
+  if (args.actionType === "REMOVE_SITE") {
+    if (!args.siteId) return mcpStructuredError("MISSING_SITE_ID", "siteId is required for remove_site.");
+    const s = await resolveAuthorizedSite(user, args.siteId);
+    targetClientId = s.clientId;
+    targetSiteId = s.id;
+    summary = `Remove/archive site ${s.hostname} (${s.id})`;
+  } else {
+    if (!args.clientId) return mcpStructuredError("MISSING_CLIENT_ID", "clientId is required for delete_client.");
+    const c = await prisma.client.findFirst({
+      where: {
+        orgId: user.orgId,
+        OR: [{ id: args.clientId }, { slug: args.clientId }, { name: { equals: args.clientId, mode: "insensitive" } }],
+      },
+    });
+    if (!c) return mcpStructuredError("CLIENT_NOT_FOUND", `Client "${args.clientId}" not found.`);
+    targetClientId = c.id;
+    summary = `Soft-delete/archive client ${c.name} (${c.id})`;
+  }
+
+  if (args.dryRun) return { ok: true, dryRun: true, wouldQueue: { actionType: args.actionType, summary } };
+
+  const payload = { clientId: targetClientId, siteId: targetSiteId ?? null };
+  const req = await prisma.mcpApprovalRequest.create({
+    data: {
+      userId: user.id,
+      clientId: targetClientId!,
+      siteId: targetSiteId ?? null,
+      actionType: args.actionType,
+      title: summary,
+      summary,
+      payloadJson: JSON.stringify(payload),
+      status: "PENDING",
+    },
+  });
+
+  if (args.autoApprove && (user.role === "OWNER" || user.role === "ADMIN")) {
+    return approveMcpRequest(user, { requestId: req.id, action: "approve" });
+  }
+
+  return {
+    ok: true,
+    approvalState: "PENDING_APPROVAL",
+    approvalRequestId: req.id,
+    message: `${summary} queued. Call approve_request("${req.id}") to execute.`,
+  };
+}
+
+export async function listApprovalRequests(user: AuthContext, status?: string) {
+  const rows = await prisma.mcpApprovalRequest.findMany({
+    where: {
+      client: { orgId: user.orgId },
+      ...(status ? { status } : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
+  return { count: rows.length, requests: rows };
+}
+
+export async function approveMcpRequest(
+  user: AuthContext,
+  args: { requestId: string; action?: "approve" | "reject" }
+) {
+  if (user.role !== "OWNER" && user.role !== "ADMIN") {
+    return mcpStructuredError("FORBIDDEN", "Only OWNER or ADMIN users can approve MCP requests.");
+  }
+  const req = await prisma.mcpApprovalRequest.findFirst({
+    where: { id: args.requestId, client: { orgId: user.orgId } },
+  });
+  if (!req) {
+    return mcpStructuredError("REQUEST_NOT_FOUND", `Approval request "${args.requestId}" not found.`);
+  }
+  if (req.status !== "PENDING") {
+    return mcpStructuredError("ALREADY_PROCESSED", `Request "${args.requestId}" is already ${req.status}.`);
+  }
+
+  if (args.action === "reject") {
+    const rejected = await prisma.mcpApprovalRequest.update({
+      where: { id: req.id },
+      data: { status: "REJECTED", reviewedBy: user.email, reviewedAt: new Date() },
+    });
+    return { ok: true, status: "REJECTED", request: rejected };
+  }
+
+  const payload = JSON.parse(req.payloadJson) as Record<string, unknown>;
+  const execResult = await applyApprovalPayload(user, req.actionType, payload);
+  const updated = await prisma.mcpApprovalRequest.update({
+    where: { id: req.id },
+    data: {
+      status: "EXECUTED",
+      reviewedBy: user.email,
+      reviewedAt: new Date(),
+      executionResultJson: JSON.stringify(execResult),
+    },
+  });
+  return { ok: true, status: "EXECUTED", request: updated, result: execResult };
 }
 
 export async function queuePropertyLinkChange(
@@ -226,6 +475,8 @@ export async function queuePropertyLinkChange(
     action: "link" | "unlink";
     source: "gsc" | "ga4" | "bing" | "cloudflare";
     propertyId?: string;
+    streamId?: string;
+    autoApprove?: boolean;
     dryRun?: boolean;
   }
 ) {
@@ -237,6 +488,13 @@ export async function queuePropertyLinkChange(
     return { ok: true, dryRun: true, wouldQueueApproval: args };
   }
 
+  const payload = {
+    siteId: site.id,
+    source: args.source,
+    propertyId: args.propertyId ?? null,
+    ...(args.streamId ? { streamId: args.streamId } : {}),
+  };
+
   const req = await prisma.mcpApprovalRequest.create({
     data: {
       userId: user.id,
@@ -245,17 +503,96 @@ export async function queuePropertyLinkChange(
       actionType: args.action === "link" ? `LINK_${args.source.toUpperCase()}` : `UNLINK_${args.source.toUpperCase()}`,
       title: `${args.action === "link" ? "Link" : "Unlink"} ${args.source.toUpperCase()} property`,
       summary: `${site.hostname} · ${args.source.toUpperCase()} -> ${args.propertyId ?? "UNLINK"}`,
-      payloadJson: JSON.stringify({ siteId: site.id, source: args.source, propertyId: args.propertyId ?? null }),
+      payloadJson: JSON.stringify(payload),
       status: "PENDING",
     },
   });
+
+  if (args.autoApprove && (user.role === "OWNER" || user.role === "ADMIN")) {
+    return approveMcpRequest(user, { requestId: req.id, action: "approve" });
+  }
 
   return {
     ok: true,
     approvalState: "PENDING_APPROVAL",
     approvalRequestId: req.id,
-    message: `Property ${args.action} for ${site.hostname} (${args.source}) queued in O+ Approval Queue.`,
+    message: `Property ${args.action} for ${site.hostname} (${args.source}) queued. Call approve_request("${req.id}") to execute.`,
   };
+}
+
+export async function resyncSiteSources(
+  user: AuthContext,
+  args: { siteId: string; source?: "gsc" | "ga4" | "bing" | "cloudflare" | "all" }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  const target = args.source ?? "all";
+  const results: Array<{ source: string; ok: boolean; detail?: string; error?: string }> = [];
+
+  if ((target === "all" || target === "gsc") && site.gscProperty) {
+    try {
+      await withGoogleFailover(user.orgId, { gscProperty: site.gscProperty }, async ({ connectionId }) =>
+        syncLiveGscForSite({ orgId: user.orgId, siteId: site.id, connectionId, gscProperty: site.gscProperty })
+      );
+      results.push({ source: "gsc", ok: true, detail: "GSC synced" });
+    } catch (e) {
+      results.push({ source: "gsc", ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  if ((target === "all" || target === "ga4") && site.ga4Property) {
+    try {
+      await withGoogleFailover(user.orgId, { ga4Property: site.ga4Property }, async ({ connectionId }) =>
+        syncLiveGa4ForSite({ siteId: site.id, connectionId, ga4Property: site.ga4Property! })
+      );
+      results.push({ source: "ga4", ok: true, detail: "GA4 synced" });
+    } catch (e) {
+      results.push({ source: "ga4", ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  if ((target === "all" || target === "bing") && site.bingProperty) {
+    try {
+      await withBingFailover(user.orgId, site.bingProperty, async (cred) =>
+        syncLiveBingForSite({
+          siteId: site.id,
+          bingSiteUrl: site.bingProperty!,
+          accessToken: cred.accessToken,
+          apiKey: cred.apiKey,
+        })
+      );
+      results.push({ source: "bing", ok: true, detail: "Bing synced" });
+    } catch (e) {
+      results.push({ source: "bing", ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  if (target === "all" || target === "cloudflare") {
+    try {
+      const cfTok = await resolveCloudflareTokenForSite(user.orgId, site.id);
+      if (cfTok?.apiToken && cfTok.zoneId) {
+        await syncLiveCloudflareZoneAnalytics({
+          siteId: site.id,
+          apiToken: cfTok.apiToken,
+          zoneId: cfTok.zoneId,
+        });
+        results.push({ source: "cloudflare", ok: true, detail: "Cloudflare synced" });
+      }
+    } catch (e) {
+      results.push({ source: "cloudflare", ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  const allOk = results.length > 0 && results.every((r) => r.ok);
+  await prisma.site.update({
+    where: { id: site.id },
+    data: {
+      lastSyncAt: new Date(),
+      syncStatus: allOk ? "HEALTHY" : "STALE",
+      syncError: allOk ? null : results.filter((r) => !r.ok).map((r) => `${r.source}: ${r.error}`).join("; "),
+    },
+  });
+
+  return { ok: allOk, siteId: site.id, hostname: site.hostname, results };
 }
 
 export async function getConnectionHealthLive(user: AuthContext, siteIdentifier?: string) {
