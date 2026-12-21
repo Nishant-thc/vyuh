@@ -2377,6 +2377,75 @@ export async function executeMcpTool(
       break;
     }
 
+    // Consolidated Action-Dispatched Tools (Token-Optimized tools/list surface)
+    case "workspace_manage": {
+      const actionMap: Record<string, string> = {
+        list_properties: "list_available_properties",
+        create_client: "create_client",
+        update_client: "update_client",
+        delete_client: "delete_client",
+        add_site: "add_site",
+        remove_site: "remove_site",
+        link_property: "link_property",
+        unlink_property: "unlink_property",
+        resync: "resync_site",
+        health: "get_connection_health",
+      };
+      const target = actionMap[String(args.action ?? "")];
+      if (!target) throw new Error(`Invalid workspace_manage action: ${String(args.action)}`);
+      return executeMcpTool(user, target, args, clientApp);
+    }
+    case "silo_manage": {
+      const actionMap: Record<string, string> = {
+        list: "list_silos",
+        get: "get_silo",
+        create: "create_silo",
+        update: "update_silo",
+        delete: "delete_silo",
+        add_items: "add_silo_items",
+        update_items: "update_silo_items",
+        remove_items: "remove_silo_items",
+        find_item: "find_item",
+      };
+      const target = actionMap[String(args.action ?? "")];
+      if (!target) throw new Error(`Invalid silo_manage action: ${String(args.action)}`);
+      return executeMcpTool(user, target, args, clientApp);
+    }
+    case "snapshot_manage": {
+      const actionMap: Record<string, string> = {
+        take: "take_snapshot",
+        list: "list_snapshots",
+        diff: "diff_snapshots",
+        detect_changes: "detect_changes",
+        add_log: "add_change_log",
+        list_log: "list_change_log",
+      };
+      const target = actionMap[String(args.action ?? "")];
+      if (!target) throw new Error(`Invalid snapshot_manage action: ${String(args.action)}`);
+      return executeMcpTool(user, target, args, clientApp);
+    }
+    case "client_settings": {
+      const act = String(args.action ?? "get");
+      const target = act === "test_regex" ? "test_branded_regex" : "manage_client_rules";
+      return executeMcpTool(user, target, args, clientApp);
+    }
+    case "parity_check": {
+      const actionMap: Record<string, string> = {
+        verify_mapping: "verify_property_mapping",
+        run_parity: "run_parity_check",
+        coverage: "get_data_coverage",
+      };
+      const target = actionMap[String(args.action ?? "")];
+      if (!target) throw new Error(`Invalid parity_check action: ${String(args.action)}`);
+      return executeMcpTool(user, target, args, clientApp);
+    }
+    case "approval_manage": {
+      const act = String(args.action ?? "list");
+      if (act === "undo") return executeMcpTool(user, "undo_write", args, clientApp);
+      if (act === "list") return executeMcpTool(user, "list_approval_requests", args, clientApp);
+      return executeMcpTool(user, "approve_request", { ...args, action: act }, clientApp);
+    }
+
     default:
       throw new Error(`Unknown MCP tool: ${toolName}`);
   }
@@ -2418,6 +2487,7 @@ function sanitizeMcpPayload(value: unknown, seen = new WeakSet()): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (SENSITIVE_MCP_KEYS.has(k)) continue;
+      if (v === null || v === undefined || v === "") continue;
       out[k] = sanitizeMcpPayload(v, seen);
     }
     return out;
@@ -2425,3 +2495,200 @@ function sanitizeMcpPayload(value: unknown, seen = new WeakSet()): unknown {
     seen.delete(value);
   }
 }
+
+const COMPACT_PASSTHROUGH_NAMES = new Set([
+  "list_authorized_clients",
+  "get_four_tool_overview",
+  "get_search_performance",
+  "get_keyword_intelligence",
+  "get_page_intelligence",
+  "get_alerts_and_changes",
+  "list_client_insights",
+  "get_radar_alerts",
+  "explain_metric_change",
+  "gsc_live_query",
+  "gsc_inspect_urls_batch",
+  "gsc_sitemaps",
+  "gsc_generative_ai",
+  "ga4_live_report",
+  "ga4_get_metadata",
+  "bing_live_query",
+  "bing_submit_url",
+  "cloudflare_live",
+  "get_weekly_sep_summary",
+  "run_live_rca",
+  "get_pagespeed_metrics",
+  "manage_annotations",
+  "get_impact",
+  "get_silo_trend",
+]);
+
+/**
+ * Token-optimized tool list served by MCP tools/list (~30 tools instead of ~75+),
+ * consolidating CRUD suites into action-dispatched tools while keeping all legacy tool
+ * names callable in executeMcpTool.
+ */
+export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
+  ...MCP_TOOLS.filter((t) => COMPACT_PASSTHROUGH_NAMES.has(t.name)).map((t) => ({
+    ...t,
+    description: t.description.length > 140 ? `${t.description.slice(0, 137)}...` : t.description,
+  })),
+  {
+    name: "workspace_manage",
+    group: "Workspace & Properties",
+    accessMode: "WRITE",
+    description:
+      "Manage clients, sites, property links, live health & resyncs. Actions: list_properties, create_client, update_client, delete_client, add_site, remove_site, link_property, unlink_property, resync, health.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: {
+          type: "string",
+          enum: [
+            "list_properties",
+            "create_client",
+            "update_client",
+            "delete_client",
+            "add_site",
+            "remove_site",
+            "link_property",
+            "unlink_property",
+            "resync",
+            "health",
+          ],
+        },
+        siteId: { type: "string" },
+        clientId: { type: "string" },
+        name: { type: "string" },
+        domain: { type: "string" },
+        domains: { type: "array", items: { type: "string" } },
+        mergeSiteIds: { type: "array", items: { type: "string" } },
+        hostname: { type: "string" },
+        country: { type: "string" },
+        industry: { type: "string" },
+        archived: { type: "boolean" },
+        source: { type: "string", enum: ["gsc", "ga4", "bing", "cloudflare", "all"] },
+        propertyId: { type: "string" },
+        streamId: { type: "string" },
+        autoApprove: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "silo_manage",
+    group: "Tracked Silos",
+    accessMode: "WRITE",
+    description:
+      "CRUD & live metrics for page/query silos (blog vs landing enforced). Actions: list, get, create, update, delete, add_items, update_items, remove_items, find_item.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "get", "create", "update", "delete", "add_items", "update_items", "remove_items", "find_item"],
+        },
+        siteId: { type: "string" },
+        siloId: { type: "string" },
+        name: { type: "string" },
+        type: { type: "string", enum: ["page", "query"] },
+        contentType: { type: "string", enum: ["blog", "landing", "product", "category", "other"] },
+        parentId: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        tag: { type: "string" },
+        matchRule: { type: "string" },
+        launchDate: { type: "string" },
+        items: { type: "array", items: {} },
+        urlOrQuery: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        compareStartDate: { type: "string" },
+        compareEndDate: { type: "string" },
+        skipHttpCheck: { type: "boolean" },
+        autoApprove: { type: "boolean" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "snapshot_manage",
+    group: "Snapshots & Change Log",
+    accessMode: "WRITE",
+    description:
+      "Capture/diff HTML snapshots and log SEO edits. Actions: take, list, diff, detect_changes, add_log, list_log.",
+    inputSchema: {
+      type: "object",
+      required: ["action", "siteId"],
+      properties: {
+        action: { type: "string", enum: ["take", "list", "diff", "detect_changes", "add_log", "list_log"] },
+        siteId: { type: "string" },
+        url: { type: "string" },
+        urls: { type: "array", items: { type: "string" } },
+        siloId: { type: "string" },
+        fromDate: { type: "string" },
+        toDate: { type: "string" },
+        since: { type: "string" },
+        date: { type: "string" },
+        category: { type: "string" },
+        note: { type: "string" },
+        docLink: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "client_settings",
+    group: "Client Rules & Regex",
+    accessMode: "WRITE",
+    description:
+      "Get/set client rules (brandedRegex, blogPathRegex, weekStartsOn, GA4 settings, sheets) or test regexes. Actions: get, set, test_regex.",
+    inputSchema: {
+      type: "object",
+      required: ["action", "siteId"],
+      properties: {
+        action: { type: "string", enum: ["get", "set", "test_regex"] },
+        siteId: { type: "string" },
+        rules: { type: "object" },
+        regex: { type: "string" },
+        sampleLimit: { type: "number" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "parity_check",
+    group: "Data Correctness",
+    accessMode: "READ_ONLY",
+    description:
+      "Verify property mapping, run live-vs-stored parity checks, or check stored date coverage. Actions: verify_mapping, run_parity, coverage.",
+    inputSchema: {
+      type: "object",
+      required: ["action", "siteId"],
+      properties: {
+        action: { type: "string", enum: ["verify_mapping", "run_parity", "coverage"] },
+        siteId: { type: "string" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "approval_manage",
+    group: "Approvals & Undo",
+    accessMode: "WRITE",
+    description:
+      "List, approve, or reject queued MCP requests (OWNER/ADMIN), or undo a prior write via undoToken. Actions: list, approve, reject, undo.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "approve", "reject", "undo"] },
+        status: { type: "string", enum: ["PENDING", "EXECUTED", "REJECTED"] },
+        requestId: { type: "string" },
+        undoToken: { type: "string" },
+      },
+    },
+  },
+];

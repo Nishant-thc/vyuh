@@ -201,6 +201,7 @@ export async function getSiloLive(
     ],
     rowLimit: 500,
     includeTotals: true,
+    compact: false,
   });
 
   const gscRows = ((gscLive as { rows?: Array<Record<string, unknown>> }).rows ?? []) as Array<{
@@ -234,6 +235,7 @@ export async function getSiloLive(
         dimensions: ["landingPagePlusQueryString"],
         metrics: ["sessions", "keyEvents"],
         limit: 500,
+        compact: false,
       });
       const gaRows = ((ga4Live as { rows?: Array<Record<string, unknown>> }).rows ?? []) as Array<
         Record<string, unknown>

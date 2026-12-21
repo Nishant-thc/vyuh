@@ -80,8 +80,10 @@ export async function executeGscLiveQuery(
     startRow?: number;
     includeTotals?: boolean;
     compact?: boolean;
+    verbose?: boolean;
   }
 ) {
+  const isCompact = args.compact !== false;
   const site = await resolveAuthorizedSite(user, args.siteId);
   const encodedProp = encodeURIComponent(site.gscProperty);
   const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodedProp}/searchAnalytics/query`;
@@ -259,7 +261,7 @@ export async function executeGscLiveQuery(
       matchedOrNewCount: comparedRows.length,
       lostCount: lostRows.length,
       totalComparedCount: allCompared.length,
-      rows: args.compact
+      rows: isCompact
         ? allCompared.map((r) => [
             ...(r.keys ?? []),
             r.current?.clicks ?? 0,
@@ -270,7 +272,7 @@ export async function executeGscLiveQuery(
             r.delta.status,
           ])
         : allCompared,
-      ...(args.compact
+      ...(isCompact
         ? {
             headers: [
               ...dimensions,
@@ -295,9 +297,16 @@ export async function executeGscLiveQuery(
   return {
     dataOrigin: "LIVE_GOOGLE_API",
     freshness: getLatestFinalGscDate(),
-    ...(args.compact
-      ? {}
-      : {
+    _meta: {
+      src: "live",
+      prop: site.gscProperty,
+      range: `${args.startDate}..${args.endDate}`,
+      dataState: baseBody.dataState,
+      rows: currentRows.length,
+      more: hasMore,
+    },
+    ...(args.verbose
+      ? {
           provenance: {
             source: "Google Search Console (Live API Passthrough)",
             property: site.gscProperty,
@@ -308,7 +317,8 @@ export async function executeGscLiveQuery(
             failoverUsed: currentCall.failoverCount > 0,
             authorizedMember: user.email,
           },
-        }),
+        }
+      : {}),
     totals: totalsRow,
     startRow,
     rowCount: currentRows.length,
@@ -517,8 +527,10 @@ export async function executeGa4LiveReport(
     includeTotals?: boolean;
     includeQuota?: boolean;
     compact?: boolean;
+    verbose?: boolean;
   }
 ) {
+  const isCompact = args.compact !== false;
   const site = await resolveAuthorizedSite(user, args.siteId);
   if (!site.ga4Property) {
     throw new Error(`Site ${site.hostname} has no GA4 property mapped.`);
@@ -690,9 +702,18 @@ export async function executeGa4LiveReport(
 
   return {
     dataOrigin: "LIVE_GOOGLE_API",
-    ...(args.compact
-      ? {}
-      : {
+    _meta: {
+      src: "live",
+      prop: propId,
+      tz: meta?.timeZone ?? site.timezone,
+      range: `${dateRanges[0].startDate}..${dateRanges[0].endDate}`,
+      ranges: dateRanges,
+      rows: rows.length,
+      totalRows,
+      more: hasMore,
+    },
+    ...(args.verbose
+      ? {
           provenance: {
             source: "Google Analytics 4 Data API (Live)",
             property: propId,
@@ -702,7 +723,8 @@ export async function executeGa4LiveReport(
             dateRangesReturned: dateRanges,
             authorizedMember: user.email,
           },
-        }),
+        }
+      : {}),
     samplingWarning,
     thresholdingApplied: Boolean(meta?.subjectToThresholding),
     ...(args.includeQuota ? { propertyQuota: call.result.propertyQuota ?? null } : {}),
@@ -713,7 +735,7 @@ export async function executeGa4LiveReport(
     rowCount: rows.length,
     hasMore,
     nextOffset,
-    ...(args.compact
+    ...(isCompact
       ? {
           headers: [...dimNames, ...metNames],
           rows: (call.result.rows ?? []).map((r) => [

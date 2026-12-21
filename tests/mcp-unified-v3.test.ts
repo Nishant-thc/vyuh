@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { MCP_TOOLS, executeMcpTool } from "@/lib/mcp/registry";
+import { MCP_COMPACT_TOOLS, MCP_TOOLS, executeMcpTool } from "@/lib/mcp/registry";
 import { validateClientMcpRules, resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import { normalizeSiloUrl } from "@/lib/mcp/silos";
 import { getUnifiedSiteIntelligence, getUnifiedUrl360, normalizeUrlPath } from "@/lib/semantic/unified-intelligence";
@@ -104,10 +104,14 @@ describe("MCP Unified Platform Upgrade & 4-Source Intelligence", () => {
       const resolvedByDomain = await resolveAuthorizedSite(auth, "mgmotor.co.in");
       expect(resolvedByDomain.id).toBe(siteId);
 
-      const cov = (await executeMcpTool(auth, "get_data_coverage", { siteId: "mgmotor.co.in" })) as {
+      const cov = (await executeMcpTool(auth, "parity_check", {
+        action: "coverage",
+        siteId: "mgmotor.co.in",
+      })) as {
         sources: { gsc: { storedDays: number } };
       };
       expect(cov.sources.gsc.storedDays).toBeGreaterThan(0);
+      expect(MCP_COMPACT_TOOLS.length).toBeLessThanOrEqual(32);
     }
   });
 });

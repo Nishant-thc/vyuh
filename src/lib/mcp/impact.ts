@@ -97,6 +97,7 @@ export async function getImpactReport(
     ],
     rowLimit: 500,
     includeTotals: true,
+    compact: false,
   })) as {
     current?: { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; position?: number }> };
     previous?: { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; position?: number }> };
@@ -133,6 +134,7 @@ export async function getImpactReport(
         dimensions: ["landingPagePlusQueryString"],
         metrics: ["sessions", "keyEvents"],
         limit: 500,
+        compact: false,
       })) as { rows?: Array<Record<string, unknown>> };
       for (const r of ga4Res.rows ?? []) {
         const p = normalizeSiloUrl(String(r.landingPagePlusQueryString ?? ""));
@@ -267,6 +269,7 @@ export async function getSiloTrend(
       : {}),
     rowLimit: 500,
     includeTotals: true,
+    compact: false,
   })) as { current?: { rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }> } };
 
   const daily = (live.current?.rows ?? [])

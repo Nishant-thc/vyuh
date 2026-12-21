@@ -48,6 +48,7 @@ export async function verifyPropertyMapping(user: AuthContext, siteIdentifier: s
         dimensions: ["hostName"],
         metrics: ["sessions"],
         limit: 5,
+        compact: false,
       });
       const rows = ((ga4Live as { rows?: Array<{ hostName?: string; sessions?: number }> }).rows ?? []);
       const matchingHost = rows.some((r) => {

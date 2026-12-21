@@ -4,8 +4,8 @@ import type { AuthenticatedMcpContext } from "@/lib/mcp/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
   executeMcpTool,
+  MCP_COMPACT_TOOLS,
   MCP_PROMPTS,
-  MCP_TOOLS,
   renderMcpPrompt,
 } from "@/lib/mcp/registry";
 
@@ -134,7 +134,7 @@ export async function handleMcpJsonRpc(
         return rpcSuccess(
           body.id,
           {
-            tools: MCP_TOOLS.map((t) => {
+            tools: MCP_COMPACT_TOOLS.map((t) => {
               const isReadOnly = t.accessMode === "READ_ONLY";
               return {
                 name: t.name,
@@ -164,7 +164,7 @@ export async function handleMcpJsonRpc(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(data, null, 2),
+                text: JSON.stringify(data),
               },
             ],
             isError: false,
