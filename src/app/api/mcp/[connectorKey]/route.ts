@@ -8,7 +8,7 @@ import {
   rpcError,
   type JsonRpcRequest,
 } from "@/lib/mcp/handler";
-import { MCP_PROMPTS, MCP_TOOLS } from "@/lib/mcp/registry";
+import { MCP_COMPACT_TOOLS, MCP_PROMPTS } from "@/lib/mcp/registry";
 
 /**
  * Backward-Compatible Unique Per-Agency Remote MCP Connector Endpoint
@@ -46,7 +46,7 @@ export async function GET(
       agency: authCtx.orgName,
       connectedClients: authCtx.user.authorizedClientIds.length,
       authentication: "Unique Agency Connector URL (Platform-Managed Authorization)",
-      toolCount: MCP_TOOLS.length,
+      toolCount: MCP_COMPACT_TOOLS.length,
       promptCount: MCP_PROMPTS.length,
     });
   } catch (err) {

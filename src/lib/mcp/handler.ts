@@ -46,6 +46,8 @@ export function mcpCorsPreflight() {
   return new NextResponse(null, { status: 204, headers: MCP_CORS_HEADERS });
 }
 
+const MCP_SCHEMA_TAG = `vyuh-${MCP_COMPACT_TOOLS.length}-${process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? "v3"}`;
+
 export function rpcSuccess(
   id: string | number | null | undefined,
   result: unknown,
@@ -60,6 +62,7 @@ export function rpcSuccess(
     {
       headers: {
         ...MCP_CORS_HEADERS,
+        "Cache-Control": "no-store, no-cache, must-revalidate",
         ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
       },
     }
@@ -96,7 +99,26 @@ export async function handleMcpJsonRpc(
       429
     );
   }
-  const activeSessionId = sessionIdHeader || authCtx.sessionId;
+  // If an MCP client sends a stale session ID from a prior deployment/schema,
+  // return HTTP 404 per MCP Streamable HTTP spec so it automatically re-initializes
+  // and fetches the updated tools/list on the exact same connector URL.
+  if (
+    body.method !== "initialize" &&
+    sessionIdHeader &&
+    sessionIdHeader.startsWith("vyuh-") &&
+    !sessionIdHeader.startsWith(`${MCP_SCHEMA_TAG}:`)
+  ) {
+    return rpcError(
+      body.id,
+      -32001,
+      "MCP session schema updated; re-initialize session to fetch latest tools.",
+      404
+    );
+  }
+  const activeSessionId =
+    body.method === "initialize"
+      ? `${MCP_SCHEMA_TAG}:${authCtx.sessionId}`
+      : sessionIdHeader || `${MCP_SCHEMA_TAG}:${authCtx.sessionId}`;
   try {
     switch (body.method) {
       case "initialize":
@@ -105,12 +127,12 @@ export async function handleMcpJsonRpc(
           {
             protocolVersion: "2025-03-26",
             capabilities: {
-              tools: { listChanged: false },
-              prompts: { listChanged: false },
+              tools: { listChanged: true },
+              prompts: { listChanged: true },
             },
             serverInfo: {
               name: "vyuh-seo-intelligence",
-              version: "2.0.0",
+              version: "3.1.0",
             },
             authenticatedMember: {
               email: authCtx.user.email,
