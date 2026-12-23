@@ -335,7 +335,7 @@ export async function syncLiveGscForSite(params: {
         url,
         accessToken,
         { startDate, endDate, dimensions: ["date", "page"], dataState: "all" },
-        days > 90 ? 50_000 : 35_000
+        days > 90 ? 100_000 : 75_000
       ),
       fetchGscPaginated(
         url,

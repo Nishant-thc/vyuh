@@ -189,40 +189,81 @@ export async function getSiloLive(
 
   const dim = siloType === "query" ? "query" : "page";
   const escaped = items.slice(0, 120).map((it) => it.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const gscLive = await executeGscLiveQuery(user, {
-    siteId: site.id,
-    startDate,
-    endDate,
-    compareStartDate,
-    compareEndDate,
-    dimensions: [dim],
-    dimensionFilterGroups: [
-      { filters: [{ dimension: dim, operator: "includingRegex", expression: escaped.join("|") }] },
-    ],
-    rowLimit: 500,
-    includeTotals: true,
-    compact: false,
-  });
-
-  const gscRows = ((gscLive as { rows?: Array<Record<string, unknown>> }).rows ?? []) as Array<{
-    keys?: string[];
-    clicks?: number;
-    impressions?: number;
-    ctr?: number;
-    position?: number;
-  }>;
-
   const gscByKey = new Map<string, { clicks: number; impressions: number; ctr: number; position: number }>();
-  for (const r of gscRows) {
-    const k = r.keys?.[0];
-    if (!k) continue;
-    const normKey = siloType === "page" ? normalizeSiloUrl(k) : k.toLowerCase();
-    const cur = gscByKey.get(normKey) ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 };
-    cur.clicks += Number(r.clicks ?? 0);
-    cur.impressions += Number(r.impressions ?? 0);
-    cur.position = Number(r.position ?? 0);
-    cur.ctr = cur.impressions > 0 ? Number(((cur.clicks / cur.impressions) * 100).toFixed(2)) : 0;
-    gscByKey.set(normKey, cur);
+  let dataSource: "live" | "cache_fallback" = "live";
+  let liveWarning: string | null = null;
+
+  try {
+    const gscLive = (await executeGscLiveQuery(user, {
+      siteId: site.id,
+      startDate,
+      endDate,
+      compareStartDate,
+      compareEndDate,
+      dimensions: [dim],
+      dimensionFilterGroups: [
+        { filters: [{ dimension: dim, operator: "includingRegex", expression: escaped.join("|") }] },
+      ],
+      rowLimit: 500,
+      includeTotals: true,
+      compact: false,
+    })) as {
+      rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }>;
+      current?: {
+        rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }>;
+      };
+    };
+
+    const gscRows = gscLive.current?.rows ?? gscLive.rows ?? [];
+    for (const r of gscRows) {
+      const k = r.keys?.[0];
+      if (!k) continue;
+      const normKey = siloType === "page" ? normalizeSiloUrl(k) : k.toLowerCase();
+      const cur = gscByKey.get(normKey) ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+      cur.clicks += Number(r.clicks ?? 0);
+      cur.impressions += Number(r.impressions ?? 0);
+      cur.position = Number(r.position ?? 0);
+      cur.ctr = cur.impressions > 0 ? Number(((cur.clicks / cur.impressions) * 100).toFixed(2)) : 0;
+      gscByKey.set(normKey, cur);
+    }
+  } catch (err) {
+    dataSource = "cache_fallback";
+    liveWarning = `Live Google API unavailable (${err instanceof Error ? err.message : String(err)}); showing stored Vyuh DB data.`;
+    if (siloType === "page") {
+      const dbPages = await prisma.gscPageFact.findMany({
+        where: { siteId: site.id, date: { gte: startDate, lte: endDate } },
+        select: { pageUrl: true, clicks: true, impressions: true, positionSum: true },
+      });
+      const posAgg = new Map<string, number>();
+      for (const r of dbPages) {
+        const normKey = normalizeSiloUrl(r.pageUrl);
+        const cur = gscByKey.get(normKey) ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+        cur.clicks += r.clicks;
+        cur.impressions += r.impressions;
+        const pSum = (posAgg.get(normKey) ?? 0) + r.positionSum;
+        posAgg.set(normKey, pSum);
+        cur.position = cur.impressions > 0 ? Number((pSum / cur.impressions).toFixed(1)) : 0;
+        cur.ctr = cur.impressions > 0 ? Number(((cur.clicks / cur.impressions) * 100).toFixed(2)) : 0;
+        gscByKey.set(normKey, cur);
+      }
+    } else {
+      const dbQueries = await prisma.gscQueryFact.findMany({
+        where: { siteId: site.id, date: { gte: startDate, lte: endDate } },
+        select: { query: true, clicks: true, impressions: true, positionSum: true },
+      });
+      const posAgg = new Map<string, number>();
+      for (const r of dbQueries) {
+        const normKey = r.query.toLowerCase();
+        const cur = gscByKey.get(normKey) ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 };
+        cur.clicks += r.clicks;
+        cur.impressions += r.impressions;
+        const pSum = (posAgg.get(normKey) ?? 0) + r.positionSum;
+        posAgg.set(normKey, pSum);
+        cur.position = cur.impressions > 0 ? Number((pSum / cur.impressions).toFixed(1)) : 0;
+        cur.ctr = cur.impressions > 0 ? Number(((cur.clicks / cur.impressions) * 100).toFixed(2)) : 0;
+        gscByKey.set(normKey, cur);
+      }
+    }
   }
 
   let ga4ByPath = new Map<string, { sessions: number; keyEvents: number }>();
@@ -248,7 +289,17 @@ export async function getSiloLive(
         ga4ByPath.set(lp, cur);
       }
     } catch {
-      // Keep GSC metrics if GA4 call fails
+      const dbGa4 = await prisma.ga4LandingPageFact.findMany({
+        where: { siteId: site.id, date: { gte: startDate, lte: endDate } },
+        select: { pagePath: true, sessions: true, keyEvents: true },
+      });
+      for (const r of dbGa4) {
+        const lp = normalizeSiloUrl(r.pagePath);
+        const cur = ga4ByPath.get(lp) ?? { sessions: 0, keyEvents: 0 };
+        cur.sessions += r.sessions;
+        cur.keyEvents += r.keyEvents;
+        ga4ByPath.set(lp, cur);
+      }
     }
   }
 
@@ -276,7 +327,8 @@ export async function getSiloLive(
 
   return {
     meta: {
-      source: "live",
+      source: dataSource,
+      ...(liveWarning ? { warning: liveWarning } : {}),
       dateRange: `${startDate} to ${endDate}`,
       compareRange: `${compareStartDate} to ${compareEndDate}`,
       rowCount: itemRows.length,
