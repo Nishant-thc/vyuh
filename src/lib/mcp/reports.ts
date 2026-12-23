@@ -1,0 +1,403 @@
+import { prisma } from "@/lib/db";
+import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
+import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
+import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
+import { buildReportTimeline, evaluateReportEvents } from "@/lib/semantic/report-timeline";
+import { takeSnapshots } from "@/lib/mcp/snapshots";
+import { approveMcpRequest } from "@/lib/mcp/workspace";
+
+export async function createMcpReport(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    title: string;
+    reportType?: "CUSTOM_SHEET" | "SILO_TRACKER" | "QUERY_COHORT" | "PAGE_COHORT";
+    siloId?: string;
+    queries?: string[];
+    urls?: string[];
+    urlRegex?: string;
+    queryRegex?: string;
+    metricKeys?: string[];
+    cadence?: "Weekly" | "Monthly";
+    narrative?: string;
+    dryRun?: boolean;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  await assertSiteAccess(user, site.id, "edit_rules");
+
+  let groupName: string | null = null;
+  if (args.siloId) {
+    const g = await prisma.trackedGroup.findFirst({
+      where: { id: args.siloId, siteId: site.id, deletedAt: null },
+      select: { name: true },
+    });
+    groupName = g?.name ?? null;
+  }
+
+  const metricKeys = args.metricKeys?.length
+    ? args.metricKeys
+    : ["gsc_clicks", "gsc_impressions", "gsc_ctr", "gsc_position", "ga4_visitors", "ga4_signups"];
+
+  const cadence = args.cadence === "Weekly" ? "Weekly" : "Monthly";
+  const now = new Date();
+  const endStr = now.toISOString().slice(0, 10);
+  const startStr = new Date(now.getTime() - (cadence === "Weekly" ? 6 : 27) * 86400_000)
+    .toISOString()
+    .slice(0, 10);
+
+  const modulesJson = JSON.stringify({
+    type: "CUSTOM_SHEET",
+    cadence,
+    columns: [{ id: "c1", label: cadence === "Weekly" ? "Current Week" : "Current Month", start: startStr, end: endStr }],
+    metricKeys,
+    groupId: args.siloId ?? null,
+    groupName,
+  });
+
+  const scopeJson = JSON.stringify({
+    queries: args.queries ?? [],
+    urls: args.urls ?? [],
+    ...(args.urlRegex ? { urlRegex: args.urlRegex } : {}),
+    ...(args.queryRegex ? { queryRegex: args.queryRegex } : {}),
+    siloId: args.siloId ?? null,
+  });
+
+  if (args.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      wouldCreate: { siteId: site.id, title: args.title, reportType: args.reportType ?? "CUSTOM_SHEET", metricKeys },
+    };
+  }
+
+  const created = await prisma.clientReport.create({
+    data: {
+      clientId: site.clientId,
+      siteId: site.id,
+      title: args.title.trim(),
+      reportType: args.reportType ?? (args.siloId ? "SILO_TRACKER" : args.queries?.length ? "QUERY_COHORT" : args.urls?.length ? "PAGE_COHORT" : "CUSTOM_SHEET"),
+      siloId: args.siloId ?? null,
+      scopeJson,
+      createdVia: "MCP",
+      dateRangeDays: cadence === "Weekly" ? 7 : 28,
+      modulesJson,
+      narrative: args.narrative ?? "",
+      createdByUserId: user.id,
+    },
+  });
+
+  const undoToken = await createUndoToken({
+    orgId: user.orgId,
+    userId: user.id,
+    toolName: "report_manage:create",
+    entityType: "ClientReport",
+    entityId: created.id,
+    before: null,
+    after: created,
+  });
+
+  return {
+    ok: true,
+    undoToken,
+    report: {
+      id: created.id,
+      siteId: created.siteId,
+      hostname: site.hostname,
+      title: created.title,
+      reportType: created.reportType,
+      url: `/sites/${site.id}/reports/${created.id}`,
+    },
+  };
+}
+
+export async function listMcpReports(
+  user: AuthContext,
+  args: { siteId?: string; reportType?: string }
+) {
+  let siteId: string | undefined;
+  if (args.siteId) {
+    const site = await resolveAuthorizedSite(user, args.siteId);
+    siteId = site.id;
+  }
+
+  const rows = await prisma.clientReport.findMany({
+    where: {
+      clientId: { in: user.authorizedClientIds },
+      deletedAt: null,
+      ...(siteId ? { siteId } : {}),
+      ...(args.reportType ? { reportType: args.reportType } : {}),
+    },
+    include: {
+      site: { select: { hostname: true } },
+      client: { select: { name: true } },
+      _count: { select: { events: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
+
+  return {
+    count: rows.length,
+    reports: rows.map((r) => ({
+      id: r.id,
+      siteId: r.siteId,
+      clientName: r.client.name,
+      hostname: r.site.hostname,
+      title: r.title,
+      reportType: r.reportType,
+      createdVia: r.createdVia,
+      eventCount: r._count.events,
+      url: `/sites/${r.siteId}/reports/${r.id}`,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function getMcpReport(
+  user: AuthContext,
+  args: {
+    reportId: string;
+    days?: number;
+    startDate?: string;
+    endDate?: string;
+    includeTimeline?: boolean;
+    includeInsights?: boolean;
+    compact?: boolean;
+  }
+) {
+  const report = await prisma.clientReport.findFirst({
+    where: { id: args.reportId, deletedAt: null },
+    select: { id: true, siteId: true },
+  });
+  if (!report) {
+    return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`);
+  }
+  await assertSiteAccess(user, report.siteId, "view_analytics");
+
+  const timeline = await buildReportTimeline(report.id, {
+    days: args.days ?? 60,
+    startDate: args.startDate,
+    endDate: args.endDate,
+  });
+
+  const insights =
+    args.includeInsights !== false ? await evaluateReportEvents(report.id) : undefined;
+
+  const isCompact = args.compact !== false;
+  return {
+    report: timeline.report,
+    dateRange: timeline.dateRange,
+    totals: {
+      gscClicks: timeline.series.reduce((s, p) => s + p.gscClicks, 0),
+      gscImpressions: timeline.series.reduce((s, p) => s + p.gscImpressions, 0),
+      ga4Sessions: timeline.series.reduce((s, p) => s + p.ga4Sessions, 0),
+      ga4KeyEvents: timeline.series.reduce((s, p) => s + p.ga4KeyEvents, 0),
+      bingClicks: timeline.series.reduce((s, p) => s + p.bingClicks, 0),
+    },
+    events: timeline.events,
+    ...(args.includeTimeline !== false
+      ? isCompact
+        ? {
+            timelineHeaders: ["date", "gscClicks", "gscImpressions", "gscCtr", "gscPosition", "ga4Sessions", "ga4KeyEvents"],
+            timelineRows: timeline.series.map((p) => [
+              p.date,
+              p.gscClicks,
+              p.gscImpressions,
+              p.gscCtr,
+              p.gscPosition,
+              p.ga4Sessions,
+              p.ga4KeyEvents,
+            ]),
+          }
+        : { timelineSeries: timeline.series }
+      : {}),
+    ...(insights ? { insights } : {}),
+  };
+}
+
+export async function updateMcpReport(
+  user: AuthContext,
+  args: {
+    reportId: string;
+    title?: string;
+    narrative?: string;
+    queries?: string[];
+    urls?: string[];
+    siloId?: string | null;
+    dryRun?: boolean;
+  }
+) {
+  const existing = await prisma.clientReport.findFirst({
+    where: { id: args.reportId, deletedAt: null },
+  });
+  if (!existing) {
+    return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`);
+  }
+  await assertSiteAccess(user, existing.siteId, "edit_rules");
+
+  let nextScope = {};
+  try {
+    nextScope = JSON.parse(existing.scopeJson);
+  } catch {
+    nextScope = {};
+  }
+  if (args.queries !== undefined) (nextScope as Record<string, unknown>).queries = args.queries;
+  if (args.urls !== undefined) (nextScope as Record<string, unknown>).urls = args.urls;
+  if (args.siloId !== undefined) (nextScope as Record<string, unknown>).siloId = args.siloId;
+
+  if (args.dryRun) {
+    return { ok: true, dryRun: true, before: existing, nextScope };
+  }
+
+  const updated = await prisma.clientReport.update({
+    where: { id: existing.id },
+    data: {
+      ...(args.title !== undefined ? { title: args.title.trim() } : {}),
+      ...(args.narrative !== undefined ? { narrative: args.narrative } : {}),
+      ...(args.siloId !== undefined ? { siloId: args.siloId } : {}),
+      scopeJson: JSON.stringify(nextScope),
+    },
+  });
+
+  const undoToken = await createUndoToken({
+    orgId: user.orgId,
+    userId: user.id,
+    toolName: "report_manage:update",
+    entityType: "ClientReport",
+    entityId: existing.id,
+    before: existing,
+    after: updated,
+  });
+
+  return { ok: true, undoToken, report: updated };
+}
+
+export async function deleteMcpReport(
+  user: AuthContext,
+  args: { reportId: string; autoApprove?: boolean; dryRun?: boolean }
+) {
+  const existing = await prisma.clientReport.findFirst({
+    where: { id: args.reportId, deletedAt: null },
+  });
+  if (!existing) {
+    return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`);
+  }
+  await assertSiteAccess(user, existing.siteId, "edit_rules");
+  if (args.dryRun) return { ok: true, dryRun: true, reportId: existing.id };
+
+  const req = await prisma.mcpApprovalRequest.create({
+    data: {
+      userId: user.id,
+      clientId: existing.clientId,
+      siteId: existing.siteId,
+      actionType: "DELETE_REPORT",
+      title: `Delete report: ${existing.title}`,
+      summary: `Report ${existing.title} (${existing.id})`,
+      payloadJson: JSON.stringify({ reportId: existing.id }),
+      status: "PENDING",
+    },
+  });
+
+  if (args.autoApprove && (user.role === "OWNER" || user.role === "ADMIN")) {
+    await prisma.clientReport.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+    return approveMcpRequest(user, { requestId: req.id, action: "approve" });
+  }
+  return { ok: true, approvalState: "PENDING_APPROVAL", approvalRequestId: req.id };
+}
+
+export async function plotReportTimelineEvent(
+  user: AuthContext,
+  args: {
+    siteId: string;
+    reportId?: string;
+    date: string;
+    title: string;
+    category?: string;
+    note?: string;
+    urls?: string[];
+    queries?: string[];
+    trackedMetrics?: string[];
+    captureSnapshot?: boolean;
+    dryRun?: boolean;
+  }
+) {
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  await assertSiteAccess(user, site.id, "edit_rules");
+
+  if (args.reportId) {
+    const r = await prisma.clientReport.findFirst({
+      where: { id: args.reportId, siteId: site.id, deletedAt: null },
+      select: { id: true },
+    });
+    if (!r) {
+      return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found on ${site.hostname}.`);
+    }
+  }
+
+  if (args.dryRun) {
+    return { ok: true, dryRun: true, wouldPlotEvent: args };
+  }
+
+  let afterSnapshotId: string | null = null;
+  if (args.captureSnapshot && args.urls && args.urls.length > 0) {
+    const snap = await takeSnapshots(user, { siteId: site.id, urls: args.urls.slice(0, 10) }).catch(() => null);
+    afterSnapshotId = snap?.results?.[0]?.snapshotId ?? null;
+  }
+
+  const created = await prisma.reportEvent.create({
+    data: {
+      siteId: site.id,
+      reportId: args.reportId ?? null,
+      date: args.date,
+      title: args.title.trim(),
+      category: args.category ?? "META_UPDATE",
+      note: args.note ?? "",
+      affectedUrlsJson: JSON.stringify(args.urls ?? []),
+      affectedQueriesJson: JSON.stringify(args.queries ?? []),
+      trackedMetricsJson: JSON.stringify(
+        args.trackedMetrics?.length
+          ? args.trackedMetrics
+          : ["gsc_clicks", "gsc_impressions", "gsc_ctr", "gsc_position"]
+      ),
+      afterSnapshotId,
+      source: "MCP",
+      createdByUserId: user.id,
+    },
+  });
+
+  const undoToken = await createUndoToken({
+    orgId: user.orgId,
+    userId: user.id,
+    toolName: "report_manage:plot_event",
+    entityType: "ReportEvent",
+    entityId: created.id,
+    before: null,
+    after: created,
+  });
+
+  return {
+    ok: true,
+    undoToken,
+    event: created,
+    viewUrl: args.reportId ? `/sites/${site.id}/reports/${args.reportId}?tab=timeline` : `/sites/${site.id}/reports`,
+  };
+}
+
+export async function getReportTimelineInsights(
+  user: AuthContext,
+  args: { reportId: string; eventId?: string; windowDays?: number }
+) {
+  const report = await prisma.clientReport.findFirst({
+    where: { id: args.reportId, deletedAt: null },
+    select: { id: true, siteId: true },
+  });
+  if (!report) {
+    return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`);
+  }
+  await assertSiteAccess(user, report.siteId, "view_analytics");
+  return evaluateReportEvents(report.id, {
+    eventId: args.eventId,
+    windowDays: args.windowDays,
+  });
+}

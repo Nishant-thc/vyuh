@@ -28,7 +28,7 @@ export async function createUndoToken(params: {
   orgId: string;
   userId: string;
   toolName: string;
-  entityType: "TrackedGroup" | "Client" | "Site" | "PageChangeLog" | "ClientRules" | "Annotation";
+  entityType: "TrackedGroup" | "Client" | "Site" | "PageChangeLog" | "ClientRules" | "Annotation" | "ClientReport" | "ReportEvent";
   entityId: string;
   before: unknown;
   after: unknown;
@@ -152,6 +152,28 @@ export async function executeUndoWrite(user: AuthContext, undoToken: string) {
     case "Annotation": {
       if (!before) {
         await prisma.annotation.deleteMany({ where: { id: rec.entityId } });
+      }
+      break;
+    }
+    case "ClientReport": {
+      if (!before) {
+        await prisma.clientReport.deleteMany({ where: { id: rec.entityId } });
+      } else {
+        await prisma.clientReport.update({
+          where: { id: rec.entityId },
+          data: {
+            title: before.title as string,
+            narrative: (before.narrative as string) ?? "",
+            scopeJson: (before.scopeJson as string) ?? "{}",
+            deletedAt: before.deletedAt ? new Date(String(before.deletedAt)) : null,
+          },
+        });
+      }
+      break;
+    }
+    case "ReportEvent": {
+      if (!before) {
+        await prisma.reportEvent.deleteMany({ where: { id: rec.entityId } });
       }
       break;
     }

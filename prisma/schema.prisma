@@ -196,6 +196,7 @@ model Site {
   opportunities           Opportunity[]
   pageSnapshots           PageSnapshot[]
   pageChangeLogs          PageChangeLog[]
+  reportEvents            ReportEvent[]
 
   @@index([clientId])
 }
@@ -738,21 +739,53 @@ model AlertRule {
 }
 
 model ClientReport {
-  id              String   @id @default(cuid())
+  id              String    @id @default(cuid())
   clientId        String
   siteId          String
   title           String
-  dateRangeDays   Int      @default(28)
-  modulesJson     String   @default("[]")
-  narrative       String   @default("")
+  reportType      String    @default("CUSTOM_SHEET") // CUSTOM_SHEET | SILO_TRACKER | QUERY_COHORT | PAGE_COHORT
+  siloId          String?
+  scopeJson       String    @default("{}")
+  createdVia      String    @default("UI") // UI | MCP
+  dateRangeDays   Int       @default(28)
+  modulesJson     String    @default("[]")
+  narrative       String    @default("")
   createdByUserId String?
-  createdAt       DateTime @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+  deletedAt       DateTime?
 
-  client     Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  site       Site        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  client     Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  site       Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
   shareLinks ShareLink[]
+  events     ReportEvent[]
 
   @@index([clientId, createdAt])
+  @@index([siteId, deletedAt])
+}
+
+model ReportEvent {
+  id                  String   @id @default(cuid())
+  siteId              String
+  reportId            String?
+  date                String   // YYYY-MM-DD
+  title               String
+  category            String   @default("OTHER") // META_UPDATE | CONTENT_UPDATE | TECHNICAL_FIX | NEW_CONTENT | SCHEMA | INTERNAL_LINKING | ALGORITHM_UPDATE | OTHER
+  note                String   @default("")
+  affectedUrlsJson    String   @default("[]")
+  affectedQueriesJson String   @default("[]")
+  trackedMetricsJson  String   @default("[]")
+  beforeSnapshotId    String?
+  afterSnapshotId     String?
+  source              String   @default("UI") // UI | MCP
+  createdByUserId     String?
+  createdAt           DateTime @default(now())
+
+  site   Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  report ClientReport? @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, date])
+  @@index([reportId, date])
 }
 
 model ShareLink {

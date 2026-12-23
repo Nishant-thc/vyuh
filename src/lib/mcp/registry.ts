@@ -84,6 +84,15 @@ import {
   resyncSiteSources,
   updateClientWorkspace,
 } from "@/lib/mcp/workspace";
+import {
+  createMcpReport,
+  deleteMcpReport,
+  getMcpReport,
+  getReportTimelineInsights,
+  listMcpReports,
+  plotReportTimelineEvent,
+  updateMcpReport,
+} from "@/lib/mcp/reports";
 import { executeUndoWrite } from "@/lib/mcp/undo";
 import {
   ALL_TOOL_SOURCES,
@@ -2445,6 +2454,50 @@ export async function executeMcpTool(
       if (act === "list") return executeMcpTool(user, "list_approval_requests", args, clientApp);
       return executeMcpTool(user, "approve_request", { ...args, action: act }, clientApp);
     }
+    case "report_manage": {
+      const act = String(args.action ?? "list");
+      if (act === "create") {
+        if (!siteId) throw new Error("siteId is required");
+        result = await createMcpReport(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof createMcpReport>[1]);
+        break;
+      }
+      if (act === "list") {
+        result = await listMcpReports(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}) } as Parameters<typeof listMcpReports>[1]);
+        break;
+      }
+      if (act === "get") {
+        result = await getMcpReport(user, args as Parameters<typeof getMcpReport>[1]);
+        break;
+      }
+      if (act === "update") {
+        result = await updateMcpReport(user, args as Parameters<typeof updateMcpReport>[1]);
+        break;
+      }
+      if (act === "delete") {
+        result = await deleteMcpReport(user, args as Parameters<typeof deleteMcpReport>[1]);
+        break;
+      }
+      if (act === "plot_event") {
+        if (!siteId) throw new Error("siteId is required");
+        result = await plotReportTimelineEvent(user, { ...(args as Record<string, unknown>), siteId } as Parameters<typeof plotReportTimelineEvent>[1]);
+        break;
+      }
+      if (act === "get_insights") {
+        result = await getReportTimelineInsights(user, args as Parameters<typeof getReportTimelineInsights>[1]);
+        break;
+      }
+      throw new Error(`Invalid report_manage action: ${act}`);
+    }
+    case "create_report":
+      return executeMcpTool(user, "report_manage", { ...args, action: "create" }, clientApp);
+    case "list_reports":
+      return executeMcpTool(user, "report_manage", { ...args, action: "list" }, clientApp);
+    case "get_report":
+      return executeMcpTool(user, "report_manage", { ...args, action: "get" }, clientApp);
+    case "plot_timeline_event":
+      return executeMcpTool(user, "report_manage", { ...args, action: "plot_event" }, clientApp);
+    case "get_timeline_insights":
+      return executeMcpTool(user, "report_manage", { ...args, action: "get_insights" }, clientApp);
 
     default:
       throw new Error(`Unknown MCP tool: ${toolName}`);
@@ -2688,6 +2741,46 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
         status: { type: "string", enum: ["PENDING", "EXECUTED", "REJECTED"] },
         requestId: { type: "string" },
         undoToken: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "report_manage",
+    group: "Custom Reports & Event Timeline",
+    accessMode: "WRITE",
+    description:
+      "Create/fetch custom reports, plot timeline events (e.g. meta tag updates), and get Before/After impact insights. Actions: create, list, get, update, delete, plot_event, get_insights.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: {
+          type: "string",
+          enum: ["create", "list", "get", "update", "delete", "plot_event", "get_insights"],
+        },
+        siteId: { type: "string" },
+        reportId: { type: "string" },
+        eventId: { type: "string" },
+        title: { type: "string" },
+        reportType: { type: "string", enum: ["CUSTOM_SHEET", "SILO_TRACKER", "QUERY_COHORT", "PAGE_COHORT"] },
+        siloId: { type: "string" },
+        queries: { type: "array", items: { type: "string" } },
+        urls: { type: "array", items: { type: "string" } },
+        metricKeys: { type: "array", items: { type: "string" } },
+        cadence: { type: "string", enum: ["Weekly", "Monthly"] },
+        date: { type: "string" },
+        category: { type: "string" },
+        note: { type: "string" },
+        trackedMetrics: { type: "array", items: { type: "string" } },
+        captureSnapshot: { type: "boolean" },
+        windowDays: { type: "number" },
+        startDate: { type: "string" },
+        endDate: { type: "string" },
+        includeTimeline: { type: "boolean" },
+        includeInsights: { type: "boolean" },
+        compact: { type: "boolean" },
+        autoApprove: { type: "boolean" },
+        dryRun: { type: "boolean" },
       },
     },
   },
