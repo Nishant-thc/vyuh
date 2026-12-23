@@ -224,6 +224,12 @@ export async function updateMcpReport(
     narrative?: string;
     queries?: string[];
     urls?: string[];
+    addQueries?: string[];
+    addUrls?: string[];
+    removeQueries?: string[];
+    removeUrls?: string[];
+    urlRegex?: string;
+    queryRegex?: string;
     siloId?: string | null;
     dryRun?: boolean;
   }
@@ -236,15 +242,37 @@ export async function updateMcpReport(
   }
   await assertSiteAccess(user, existing.siteId, "edit_rules");
 
-  let nextScope = {};
+  let nextScope: {
+    queries?: string[];
+    urls?: string[];
+    urlRegex?: string;
+    queryRegex?: string;
+    siloId?: string | null;
+  } = {};
   try {
     nextScope = JSON.parse(existing.scopeJson);
   } catch {
     nextScope = {};
   }
-  if (args.queries !== undefined) (nextScope as Record<string, unknown>).queries = args.queries;
-  if (args.urls !== undefined) (nextScope as Record<string, unknown>).urls = args.urls;
-  if (args.siloId !== undefined) (nextScope as Record<string, unknown>).siloId = args.siloId;
+  if (args.queries !== undefined) nextScope.queries = args.queries;
+  if (args.urls !== undefined) nextScope.urls = args.urls;
+  if (args.addQueries?.length) {
+    nextScope.queries = Array.from(new Set([...(nextScope.queries ?? []), ...args.addQueries]));
+  }
+  if (args.addUrls?.length) {
+    nextScope.urls = Array.from(new Set([...(nextScope.urls ?? []), ...args.addUrls]));
+  }
+  if (args.removeQueries?.length) {
+    const rem = new Set(args.removeQueries.map((q) => q.toLowerCase()));
+    nextScope.queries = (nextScope.queries ?? []).filter((q) => !rem.has(q.toLowerCase()));
+  }
+  if (args.removeUrls?.length) {
+    const rem = new Set(args.removeUrls);
+    nextScope.urls = (nextScope.urls ?? []).filter((u) => !rem.has(u));
+  }
+  if (args.urlRegex !== undefined) nextScope.urlRegex = args.urlRegex;
+  if (args.queryRegex !== undefined) nextScope.queryRegex = args.queryRegex;
+  if (args.siloId !== undefined) nextScope.siloId = args.siloId;
 
   if (args.dryRun) {
     return { ok: true, dryRun: true, before: existing, nextScope };

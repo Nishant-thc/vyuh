@@ -47,6 +47,9 @@ export async function PATCH(
       narrative?: string;
       siloId?: string | null;
       scope?: Record<string, unknown>;
+      addUrls?: string[];
+      addQueries?: string[];
+      urlRegex?: string;
     };
 
     const existing = await prisma.clientReport.findFirst({
@@ -57,13 +60,32 @@ export async function PATCH(
     }
     await assertSiteAccess(user, existing.siteId, "edit_rules");
 
+    let nextScope: Record<string, unknown> = {};
+    try {
+      nextScope = JSON.parse(existing.scopeJson) as Record<string, unknown>;
+    } catch {
+      nextScope = {};
+    }
+    if (body.scope !== undefined) nextScope = { ...nextScope, ...body.scope };
+    if (body.addUrls?.length) {
+      const curUrls = Array.isArray(nextScope.urls) ? (nextScope.urls as string[]) : [];
+      nextScope.urls = Array.from(new Set([...curUrls, ...body.addUrls]));
+    }
+    if (body.addQueries?.length) {
+      const curQueries = Array.isArray(nextScope.queries) ? (nextScope.queries as string[]) : [];
+      nextScope.queries = Array.from(new Set([...curQueries, ...body.addQueries]));
+    }
+    if (body.urlRegex !== undefined) nextScope.urlRegex = body.urlRegex;
+
     const updated = await prisma.clientReport.update({
       where: { id: existing.id },
       data: {
         ...(body.title !== undefined ? { title: body.title.trim() } : {}),
         ...(body.narrative !== undefined ? { narrative: body.narrative } : {}),
         ...(body.siloId !== undefined ? { siloId: body.siloId } : {}),
-        ...(body.scope !== undefined ? { scopeJson: JSON.stringify(body.scope) } : {}),
+        ...(body.scope !== undefined || body.addUrls?.length || body.addQueries?.length || body.urlRegex !== undefined
+          ? { scopeJson: JSON.stringify(nextScope) }
+          : {}),
       },
     });
     return NextResponse.json({ ok: true, report: updated });

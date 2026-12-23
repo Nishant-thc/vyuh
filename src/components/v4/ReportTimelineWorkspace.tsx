@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarPlus, TrendingUp, TrendingDown, Minus, Clock, Sparkles, Table2, Activity } from "lucide-react";
+import { CalendarPlus, TrendingUp, TrendingDown, Minus, Clock, Sparkles, Table2, Activity, PlusCircle, CalendarRange } from "lucide-react";
 import type {
   TimelinePoint,
   PlottedReportEvent,
@@ -50,9 +50,27 @@ function VerdictBadge({ verdict }: { verdict: EventImpactVerdict }) {
   );
 }
 
+export interface WeeklyBucketRow {
+  weekLabel: string;
+  start: string;
+  end: string;
+  gscClicks: number;
+  gscImpressions: number;
+  gscCtr: number;
+  gscPosition: number;
+  ga4Sessions: number;
+  ga4KeyEvents: number;
+  bingClicks: number;
+  bingImpressions: number;
+  clicksDeltaPct: number | null;
+  impressionsDeltaPct: number | null;
+  sessionsDeltaPct: number | null;
+}
+
 export function ReportTimelineWorkspace({
   report,
   series,
+  weeklySeries = [],
   events,
   evaluations,
   overallVerdict,
@@ -67,25 +85,38 @@ export function ReportTimelineWorkspace({
     clientName: string;
     hostname: string;
     siloId: string | null;
-    scope: { queries: string[]; urls: string[] };
+    scope: { queries: string[]; urls: string[]; urlRegex?: string };
+    properties?: {
+      gscProperty: string | null;
+      ga4Property: string | null;
+      bingProperty: string | null;
+      cloudflareConnected: boolean;
+    };
   };
   series: TimelinePoint[];
+  weeklySeries?: WeeklyBucketRow[];
   events: PlottedReportEvent[];
   evaluations: EventImpactEvaluation[];
   overallVerdict: EventImpactVerdict;
-  initialTab?: "timeline" | "insights" | "data";
+  initialTab?: "timeline" | "wow" | "insights" | "data";
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState<"timeline" | "insights" | "data">(initialTab);
+  const [tab, setTab] = useState<"timeline" | "wow" | "insights" | "data">(initialTab);
   const [metric, setMetric] = useState<MetricKey>("gscClicks");
   const [selectedEventId, setSelectedEventId] = useState<string | null>(events[0]?.id ?? null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showScopeForm, setShowScopeForm] = useState(false);
 
   const [evDate, setEvDate] = useState(new Date().toISOString().slice(0, 10));
   const [evTitle, setEvTitle] = useState("");
   const [evCategory, setEvCategory] = useState("META_UPDATE");
   const [evNote, setEvNote] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const [addUrlsText, setAddUrlsText] = useState("");
+  const [addQueriesText, setAddQueriesText] = useState("");
+  const [urlRegexInput, setUrlRegexInput] = useState(report.scope.urlRegex ?? "");
+  const [savingScope, setSavingScope] = useState(false);
 
   const selectedEval = useMemo(
     () => evaluations.find((e) => e.event.id === selectedEventId) ?? evaluations[0] ?? null,
@@ -150,6 +181,38 @@ export function ReportTimelineWorkspace({
     }
   }
 
+  async function handleUpdateScope(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingScope(true);
+    try {
+      const addUrls = addUrlsText
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const addQueries = addQueriesText
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await fetch(`/api/reports/${report.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(addUrls.length > 0 ? { addUrls } : {}),
+          ...(addQueries.length > 0 ? { addQueries } : {}),
+          ...(urlRegexInput.trim() ? { urlRegex: urlRegexInput.trim() } : {}),
+        }),
+      });
+      if (res.ok) {
+        setAddUrlsText("");
+        setAddQueriesText("");
+        setShowScopeForm(false);
+        router.refresh();
+      }
+    } finally {
+      setSavingScope(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Report Header */}
@@ -170,12 +233,38 @@ export function ReportTimelineWorkspace({
               ? `Tracking ${report.scope.queries.length} queries`
               : report.scope.urls.length > 0
                 ? `Tracking ${report.scope.urls.length} URLs`
-                : "Site-wide cohort"}{" "}
+                : report.scope.urlRegex
+                  ? `Dynamic URL rule: ${report.scope.urlRegex}`
+                  : "Site-wide cohort"}{" "}
             · {events.length} plotted timeline event{events.length === 1 ? "" : "s"}
           </div>
+          {report.properties && (
+            <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-mono-label">
+              <span className="rounded bg-[#EEF2FB] px-2 py-0.5 text-[#3B6FD8]">
+                GSC: {report.properties.gscProperty ?? "Not linked"}
+              </span>
+              <span className="rounded bg-[#FEF2E8] px-2 py-0.5 text-[#C25E12]">
+                GA4: {report.properties.ga4Property ?? "Not linked"}
+              </span>
+              <span className="rounded bg-[#E6F4F3] px-2 py-0.5 text-[#128C84]">
+                Bing: {report.properties.bingProperty ?? "Not linked"}
+              </span>
+              <span className="rounded bg-[#F1EDE4] px-2 py-0.5 text-[#5C5B55]">
+                CF: {report.properties.cloudflareConnected ? "Connected" : "Off"}
+              </span>
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowScopeForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#DCD7CA] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#141413] hover:border-[#141413]"
+          >
+            <PlusCircle className="h-3.5 w-3.5" />
+            Add Blogs / Edit Scope
+          </button>
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
@@ -186,6 +275,60 @@ export function ReportTimelineWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Inline Add Blogs / Edit Scope Form */}
+      {showScopeForm && (
+        <form
+          onSubmit={handleUpdateScope}
+          className="bg-white border border-[#E7E3DA] rounded-[18px] p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+        >
+          <div className="md:col-span-4">
+            <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">
+              Append Blog / Page URLs (comma or newline)
+            </label>
+            <input
+              type="text"
+              placeholder="https://.../blogs/new-post"
+              value={addUrlsText}
+              onChange={(e) => setAddUrlsText(e.target.value)}
+              className="w-full rounded-lg border border-[#DCD7CA] px-2.5 py-1.5 text-[12px]"
+            />
+          </div>
+          <div className="md:col-span-4">
+            <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">
+              Append Queries (comma or newline)
+            </label>
+            <input
+              type="text"
+              placeholder="mg windsor review, hector ev price"
+              value={addQueriesText}
+              onChange={(e) => setAddQueriesText(e.target.value)}
+              className="w-full rounded-lg border border-[#DCD7CA] px-2.5 py-1.5 text-[12px]"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">
+              Auto-Match URL Regex (optional)
+            </label>
+            <input
+              type="text"
+              placeholder="^/blogs/"
+              value={urlRegexInput}
+              onChange={(e) => setUrlRegexInput(e.target.value)}
+              className="w-full rounded-lg border border-[#DCD7CA] px-2.5 py-1.5 text-[12px]"
+            />
+          </div>
+          <div className="md:col-span-1">
+            <button
+              type="submit"
+              disabled={savingScope}
+              className="w-full rounded-lg bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2C2C2A] disabled:opacity-60"
+            >
+              {savingScope ? "…" : "Update"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Inline Plot Event Form */}
       {showAddForm && (
@@ -260,8 +403,8 @@ export function ReportTimelineWorkspace({
         </form>
       )}
 
-      {/* 3 Primary Tabs: Timeline | Insights | Data */}
-      <div className="flex items-center gap-1.5 border-b border-[#E7E3DA] pb-2">
+      {/* 4 Primary Tabs: Timeline | Week-on-Week | Insights | Data */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E7E3DA] pb-2">
         <button
           type="button"
           onClick={() => setTab("timeline")}
@@ -273,6 +416,18 @@ export function ReportTimelineWorkspace({
         >
           <Activity className="h-3.5 w-3.5" />
           Timeline ({events.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("wow")}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
+            tab === "wow"
+              ? "bg-[#141413] text-white"
+              : "text-[#5C5B55] hover:bg-[#EFECE4]"
+          }`}
+        >
+          <CalendarRange className="h-3.5 w-3.5" />
+          Week-on-Week ({weeklySeries.length}w)
         </button>
         <button
           type="button"
@@ -496,7 +651,60 @@ export function ReportTimelineWorkspace({
         </div>
       )}
 
-      {/* TAB 2: INSIGHTS */}
+      {/* TAB 2: WEEK-ON-WEEK */}
+      {tab === "wow" && (
+        <div className="bg-white border border-[#E7E3DA] rounded-[18px] p-4 overflow-x-auto">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="font-mono-label text-[11px] uppercase text-[#6B6A64]">
+              Week-on-Week Performance Scorecard (GSC + GA4 + Bing)
+            </div>
+          </div>
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                <th className="pb-2 pr-3">Week</th>
+                <th className="pb-2 px-2 text-right">GSC Clicks</th>
+                <th className="pb-2 px-2 text-right">WoW</th>
+                <th className="pb-2 px-2 text-right">Impressions</th>
+                <th className="pb-2 px-2 text-right">CTR</th>
+                <th className="pb-2 px-2 text-right">Avg Pos</th>
+                <th className="pb-2 px-2 text-right">GA4 Sessions</th>
+                <th className="pb-2 px-2 text-right">WoW</th>
+                <th className="pb-2 pl-2 text-right">Bing Clicks</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F4F1EA]">
+              {[...weeklySeries].reverse().map((w) => (
+                <tr key={w.weekLabel} className="hover:bg-[#FAF8F4]">
+                  <td className="py-2 pr-3 font-mono-label text-[#141413]">{w.weekLabel}</td>
+                  <td className="py-2 px-2 text-right tabular-nums font-medium">{formatCompact(w.gscClicks)}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">
+                    {w.clicksDeltaPct !== null ? (
+                      <span className={w.clicksDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
+                        {w.clicksDeltaPct >= 0 ? "+" : ""}{w.clicksDeltaPct}%
+                      </span>
+                    ) : "—"}
+                  </td>
+                  <td className="py-2 px-2 text-right tabular-nums">{formatCompact(w.gscImpressions)}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">{w.gscCtr}%</td>
+                  <td className="py-2 px-2 text-right tabular-nums">{w.gscPosition || "—"}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">{formatCompact(w.ga4Sessions)}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">
+                    {w.sessionsDeltaPct !== null ? (
+                      <span className={w.sessionsDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
+                        {w.sessionsDeltaPct >= 0 ? "+" : ""}{w.sessionsDeltaPct}%
+                      </span>
+                    ) : "—"}
+                  </td>
+                  <td className="py-2 pl-2 text-right tabular-nums">{formatCompact(w.bingClicks)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 3: INSIGHTS */}
       {tab === "insights" && (
         <div className="space-y-3.5">
           {evaluations.length === 0 ? (

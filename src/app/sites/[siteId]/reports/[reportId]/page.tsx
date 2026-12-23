@@ -62,6 +62,7 @@ export default async function ReportDetailPage({
       <ReportTimelineWorkspace
         report={timeline.report}
         series={timeline.series}
+        weeklySeries={timeline.weeklySeries}
         events={timeline.events}
         evaluations={insights.evaluations}
         overallVerdict={insights.overallVerdict}

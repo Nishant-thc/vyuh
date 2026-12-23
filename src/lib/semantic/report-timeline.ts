@@ -327,6 +327,63 @@ export async function buildReportTimeline(
 
   const googleUpdates = GOOGLE_SEARCH_UPDATES.filter((u) => u.date >= startDate && u.date <= endDate);
 
+  // Build Week-on-Week buckets (7-day windows ending on latest date)
+  const weeklySeries: Array<{
+    weekLabel: string;
+    start: string;
+    end: string;
+    gscClicks: number;
+    gscImpressions: number;
+    gscCtr: number;
+    gscPosition: number;
+    ga4Sessions: number;
+    ga4KeyEvents: number;
+    bingClicks: number;
+    bingImpressions: number;
+    clicksDeltaPct: number | null;
+    impressionsDeltaPct: number | null;
+    sessionsDeltaPct: number | null;
+  }> = [];
+
+  for (let i = series.length; i > 0; i -= 7) {
+    const startIdx = Math.max(0, i - 7);
+    const slice = series.slice(startIdx, i);
+    if (slice.length === 0) continue;
+    const clicks = slice.reduce((s, p) => s + p.gscClicks, 0);
+    const impr = slice.reduce((s, p) => s + p.gscImpressions, 0);
+    const posWeighted = slice.reduce((s, p) => s + p.gscPosition * p.gscImpressions, 0);
+    weeklySeries.unshift({
+      weekLabel: `${slice[0].date.slice(5)}..${slice[slice.length - 1].date.slice(5)}`,
+      start: slice[0].date,
+      end: slice[slice.length - 1].date,
+      gscClicks: clicks,
+      gscImpressions: impr,
+      gscCtr: impr > 0 ? Number(((clicks / impr) * 100).toFixed(2)) : 0,
+      gscPosition: impr > 0 ? Number((posWeighted / impr).toFixed(1)) : 0,
+      ga4Sessions: slice.reduce((s, p) => s + p.ga4Sessions, 0),
+      ga4KeyEvents: slice.reduce((s, p) => s + p.ga4KeyEvents, 0),
+      bingClicks: slice.reduce((s, p) => s + p.bingClicks, 0),
+      bingImpressions: slice.reduce((s, p) => s + p.bingImpressions, 0),
+      clicksDeltaPct: null,
+      impressionsDeltaPct: null,
+      sessionsDeltaPct: null,
+    });
+  }
+  for (let i = 1; i < weeklySeries.length; i++) {
+    const prev = weeklySeries[i - 1];
+    const cur = weeklySeries[i];
+    cur.clicksDeltaPct =
+      prev.gscClicks > 0 ? Number((((cur.gscClicks - prev.gscClicks) / prev.gscClicks) * 100).toFixed(1)) : null;
+    cur.impressionsDeltaPct =
+      prev.gscImpressions > 0
+        ? Number((((cur.gscImpressions - prev.gscImpressions) / prev.gscImpressions) * 100).toFixed(1))
+        : null;
+    cur.sessionsDeltaPct =
+      prev.ga4Sessions > 0
+        ? Number((((cur.ga4Sessions - prev.ga4Sessions) / prev.ga4Sessions) * 100).toFixed(1))
+        : null;
+  }
+
   return {
     report: {
       id: report.id,
@@ -338,9 +395,16 @@ export async function buildReportTimeline(
       createdVia: report.createdVia,
       siloId: scope.siloId ?? null,
       scope,
+      properties: {
+        gscProperty: report.site.gscProperty || null,
+        ga4Property: report.site.ga4Property || null,
+        bingProperty: report.site.bingProperty || null,
+        cloudflareConnected: report.site.logServerType === "CLOUDFLARE",
+      },
     },
     dateRange: { startDate, endDate },
     series,
+    weeklySeries,
     events,
     annotations: annotationRows.map((a) => ({ id: a.id, date: a.date, title: a.title, category: a.category })),
     googleUpdates,

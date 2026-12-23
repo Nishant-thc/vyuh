@@ -59,6 +59,7 @@ describe("Custom Reports, Event Timeline & Impact Insights", () => {
       reportId: created.report.id,
       days: 60,
     })) as {
+      report: { properties?: { gscProperty: string | null }; scope: { queries: string[] } };
       events: Array<{ title: string }>;
       timelineRows?: unknown[];
       insights?: { evaluations: Array<{ verdict: string; summary: string }> };
@@ -66,8 +67,19 @@ describe("Custom Reports, Event Timeline & Impact Insights", () => {
 
     expect(fetched.events.some((e) => e.title === "MG Motors Meta Tags Updated")).toBe(true);
     expect(fetched.insights?.evaluations.length).toBeGreaterThan(0);
+    expect(fetched.report.properties?.gscProperty).toBeTruthy();
+
+    // Test appending newly published queries/blogs to the existing report
+    const updated = (await executeMcpTool(auth, "report_manage", {
+      action: "update",
+      reportId: created.report.id,
+      addQueries: ["mg cyberster"],
+      addUrls: ["https://www.mgmotor.co.in/blogs/new-ev-guide"],
+    })) as { ok: boolean; undoToken: string };
+    expect(updated.ok).toBe(true);
 
     // Clean up test records via undo_write
+    await executeMcpTool(auth, "undo_write", { undoToken: updated.undoToken });
     await executeMcpTool(auth, "undo_write", { undoToken: plotted.undoToken });
     await executeMcpTool(auth, "undo_write", { undoToken: created.undoToken });
   });
