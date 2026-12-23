@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
@@ -17,6 +18,7 @@ export async function createMcpReport(
     urls?: string[];
     urlRegex?: string;
     queryRegex?: string;
+    cards?: string[];
     metricKeys?: string[];
     cadence?: "Weekly" | "Monthly";
     narrative?: string;
@@ -60,6 +62,7 @@ export async function createMcpReport(
     urls: args.urls ?? [],
     ...(args.urlRegex ? { urlRegex: args.urlRegex } : {}),
     ...(args.queryRegex ? { queryRegex: args.queryRegex } : {}),
+    ...(args.cards?.length ? { cards: args.cards } : {}),
     siloId: args.siloId ?? null,
   });
 
@@ -230,6 +233,7 @@ export async function updateMcpReport(
     removeUrls?: string[];
     urlRegex?: string;
     queryRegex?: string;
+    cards?: string[];
     siloId?: string | null;
     dryRun?: boolean;
   }
@@ -247,6 +251,7 @@ export async function updateMcpReport(
     urls?: string[];
     urlRegex?: string;
     queryRegex?: string;
+    cards?: string[];
     siloId?: string | null;
   } = {};
   try {
@@ -272,6 +277,7 @@ export async function updateMcpReport(
   }
   if (args.urlRegex !== undefined) nextScope.urlRegex = args.urlRegex;
   if (args.queryRegex !== undefined) nextScope.queryRegex = args.queryRegex;
+  if (args.cards !== undefined) nextScope.cards = args.cards;
   if (args.siloId !== undefined) nextScope.siloId = args.siloId;
 
   if (args.dryRun) {
@@ -428,4 +434,46 @@ export async function getReportTimelineInsights(
     eventId: args.eventId,
     windowDays: args.windowDays,
   });
+}
+
+export async function createMcpReportShareLink(
+  user: AuthContext,
+  args: { reportId: string; label?: string; revoke?: boolean }
+) {
+  const report = await prisma.clientReport.findFirst({
+    where: { id: args.reportId, deletedAt: null },
+    select: { id: true, clientId: true, siteId: true, title: true },
+  });
+  if (!report) {
+    return mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`);
+  }
+  await assertSiteAccess(user, report.siteId, "edit_rules");
+
+  if (args.revoke) {
+    await prisma.shareLink.updateMany({
+      where: { reportId: report.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    return { ok: true, revoked: true, reportId: report.id };
+  }
+
+  const existing = await prisma.shareLink.findFirst({
+    where: { reportId: report.id, revokedAt: null },
+    orderBy: { createdAt: "desc" },
+  });
+  if (existing) {
+    return { ok: true, sharePath: `/share/${existing.token}`, token: existing.token };
+  }
+
+  const token = crypto.randomBytes(20).toString("hex");
+  const created = await prisma.shareLink.create({
+    data: {
+      reportId: report.id,
+      clientId: report.clientId,
+      token,
+      label: args.label ?? `${report.title} — Client View`,
+      createdByUserId: user.id,
+    },
+  });
+  return { ok: true, sharePath: `/share/${created.token}`, token: created.token };
 }

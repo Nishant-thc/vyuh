@@ -43,7 +43,13 @@ export default async function ReportDetailPage({
   ]);
 
   const initialTab =
-    sp.tab === "insights" ? "insights" : sp.tab === "data" ? "data" : "timeline";
+    sp.tab === "insights"
+      ? "insights"
+      : sp.tab === "timeline"
+        ? "timeline"
+        : sp.tab === "reporting" || sp.tab === "data" || sp.tab === "wow"
+          ? "reporting"
+          : "cards";
 
   return (
     <div className="space-y-4">
@@ -63,6 +69,8 @@ export default async function ReportDetailPage({
         report={timeline.report}
         series={timeline.series}
         weeklySeries={timeline.weeklySeries}
+        monthlySeries={timeline.monthlySeries}
+        cardData={timeline.cardData}
         events={timeline.events}
         evaluations={insights.evaluations}
         overallVerdict={insights.overallVerdict}

@@ -9,6 +9,7 @@ export interface ReportScope {
   urlRegex?: string;
   queryRegex?: string;
   siloId?: string | null;
+  cards?: string[];
 }
 
 export interface TimelinePoint {
@@ -119,6 +120,9 @@ export async function resolveReportScope(report: {
 
   let queries = Array.isArray(scopeObj.queries) ? scopeObj.queries : [];
   let urls = Array.isArray(scopeObj.urls) ? scopeObj.urls : [];
+  const cards = Array.isArray(scopeObj.cards) && scopeObj.cards.length > 0
+    ? scopeObj.cards
+    : ["branded_keywords", "intent_split", "conversion_events", "user_flow"];
 
   if (groupId) {
     const group = await prisma.trackedGroup.findFirst({
@@ -140,6 +144,7 @@ export async function resolveReportScope(report: {
     urlRegex: scopeObj.urlRegex,
     queryRegex: scopeObj.queryRegex,
     siloId: groupId,
+    cards,
   };
 }
 
@@ -384,6 +389,223 @@ export async function buildReportTimeline(
         : null;
   }
 
+  // Build Month-on-Month buckets (YYYY-MM)
+  const monthMap = new Map<string, TimelinePoint[]>();
+  for (const p of series) {
+    const m = p.date.slice(0, 7);
+    const arr = monthMap.get(m) ?? [];
+    arr.push(p);
+    monthMap.set(m, arr);
+  }
+  const monthlySeries = Array.from(monthMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, slice]) => {
+      const clicks = slice.reduce((s, p) => s + p.gscClicks, 0);
+      const impr = slice.reduce((s, p) => s + p.gscImpressions, 0);
+      const posWeighted = slice.reduce((s, p) => s + p.gscPosition * p.gscImpressions, 0);
+      return {
+        month,
+        gscClicks: clicks,
+        gscImpressions: impr,
+        gscCtr: impr > 0 ? Number(((clicks / impr) * 100).toFixed(2)) : 0,
+        gscPosition: impr > 0 ? Number((posWeighted / impr).toFixed(1)) : 0,
+        ga4Sessions: slice.reduce((s, p) => s + p.ga4Sessions, 0),
+        ga4KeyEvents: slice.reduce((s, p) => s + p.ga4KeyEvents, 0),
+        bingClicks: slice.reduce((s, p) => s + p.bingClicks, 0),
+        bingImpressions: slice.reduce((s, p) => s + p.bingImpressions, 0),
+        clicksDeltaPct: null as number | null,
+        sessionsDeltaPct: null as number | null,
+      };
+    });
+  for (let i = 1; i < monthlySeries.length; i++) {
+    const prev = monthlySeries[i - 1];
+    const cur = monthlySeries[i];
+    cur.clicksDeltaPct =
+      prev.gscClicks > 0 ? Number((((cur.gscClicks - prev.gscClicks) / prev.gscClicks) * 100).toFixed(1)) : null;
+    cur.sessionsDeltaPct =
+      prev.ga4Sessions > 0
+        ? Number((((cur.ga4Sessions - prev.ga4Sessions) / prev.ga4Sessions) * 100).toFixed(1))
+        : null;
+  }
+
+  // Compute modular Card Data (Branded, Intent Split, Conversions, User Flow, Tracked Queries/Pages, AI)
+  const [qFacts, pFacts, qClasses, ga4LpCh, aiChFacts, cfBotAgg, bingAiAgg, siloRow] = await Promise.all([
+    prisma.gscQueryFact.findMany({
+      where: {
+        siteId: report.siteId,
+        date: dateFilter,
+        ...(hasQueryScope && scope.queries.length > 0 && !queryRegex ? { query: { in: scope.queries } } : {}),
+      },
+      select: { query: true, clicks: true, impressions: true, positionSum: true, isBranded: true },
+    }),
+    prisma.gscPageFact.findMany({
+      where: { siteId: report.siteId, date: dateFilter },
+      select: { pageUrl: true, clicks: true, impressions: true, positionSum: true },
+    }),
+    prisma.queryClassification.findMany({
+      where: { siteId: report.siteId },
+      select: { query: true, primaryIntent: true },
+    }),
+    prisma.ga4LandingPageChannelFact.findMany({
+      where: { siteId: report.siteId, date: dateFilter },
+      select: { landingPage: true, sessions: true, engagedSessions: true, keyEvents: true, revenue: true },
+    }),
+    prisma.ga4ChannelFact.findMany({
+      where: { siteId: report.siteId, date: dateFilter, isAiReferral: true },
+      select: { sessions: true },
+    }),
+    prisma.crawlerLogSummary.aggregate({
+      where: { siteId: report.siteId, date: dateFilter, botCategory: { in: ["AI_ASSISTANT", "AI_TRAINING"] } },
+      _sum: { requests: true },
+    }),
+    prisma.bingAiCitationDailyFact.aggregate({
+      where: { siteId: report.siteId, date: dateFilter },
+      _sum: { citationCount: true },
+    }),
+    scope.siloId
+      ? prisma.trackedGroup.findFirst({ where: { id: scope.siloId }, select: { itemsMetaJson: true } })
+      : Promise.resolve(null),
+  ]);
+
+  let siloMeta: Record<string, { targetKeywords?: Array<{ keyword: string; volume?: number }> }> = {};
+  if (siloRow?.itemsMetaJson) {
+    try {
+      siloMeta = JSON.parse(siloRow.itemsMetaJson);
+    } catch {
+      siloMeta = {};
+    }
+  }
+
+  const intentByQuery = new Map(qClasses.map((c) => [c.query.toLowerCase(), c.primaryIntent]));
+  let brandedClicks = 0;
+  let brandedImpr = 0;
+  let nonBrandedClicks = 0;
+  let nonBrandedImpr = 0;
+  const queryAgg = new Map<string, { clicks: number; impr: number; posSum: number; isBranded: boolean; intent: string }>();
+  const intentAgg = new Map<string, { queries: Set<string>; clicks: number; impressions: number }>();
+
+  for (const r of qFacts) {
+    if (hasQueryScope) {
+      const m = querySet.has(r.query.toLowerCase()) || (queryRegex ? queryRegex.test(r.query) : false);
+      if (!m) continue;
+    }
+    if (r.isBranded) {
+      brandedClicks += r.clicks;
+      brandedImpr += r.impressions;
+    } else {
+      nonBrandedClicks += r.clicks;
+      nonBrandedImpr += r.impressions;
+    }
+    const intent = intentByQuery.get(r.query.toLowerCase()) ?? "Unclassified";
+    const curQ = queryAgg.get(r.query) ?? { clicks: 0, impr: 0, posSum: 0, isBranded: r.isBranded, intent };
+    curQ.clicks += r.clicks;
+    curQ.impr += r.impressions;
+    curQ.posSum += r.positionSum;
+    queryAgg.set(r.query, curQ);
+
+    const curI = intentAgg.get(intent) ?? { queries: new Set<string>(), clicks: 0, impressions: 0 };
+    curI.queries.add(r.query);
+    curI.clicks += r.clicks;
+    curI.impressions += r.impressions;
+    intentAgg.set(intent, curI);
+  }
+
+  const ga4PathAgg = new Map<string, { sessions: number; engaged: number; keyEvents: number; revenue: number }>();
+  let totalEngaged = 0;
+  let totalRevenue = 0;
+  let totalGa4Sess = 0;
+  let totalGa4Ke = 0;
+  for (const r of ga4LpCh) {
+    const p = normalizeUrlPath(r.landingPage);
+    if (hasUrlScope && !urlPathSet.has(p) && !(urlRegex && urlRegex.test(r.landingPage))) continue;
+    const cur = ga4PathAgg.get(p) ?? { sessions: 0, engaged: 0, keyEvents: 0, revenue: 0 };
+    cur.sessions += r.sessions;
+    cur.engaged += r.engagedSessions;
+    cur.keyEvents += r.keyEvents;
+    cur.revenue += r.revenue;
+    ga4PathAgg.set(p, cur);
+    totalEngaged += r.engagedSessions;
+    totalRevenue += r.revenue;
+    totalGa4Sess += r.sessions;
+    totalGa4Ke += r.keyEvents;
+  }
+
+  const pageAgg = new Map<string, { fullUrl: string; clicks: number; impr: number; posSum: number }>();
+  for (const r of pFacts) {
+    const p = normalizeUrlPath(r.pageUrl);
+    if (hasUrlScope && !urlPathSet.has(p) && !(urlRegex && urlRegex.test(r.pageUrl))) continue;
+    const cur = pageAgg.get(p) ?? { fullUrl: r.pageUrl, clicks: 0, impr: 0, posSum: 0 };
+    cur.clicks += r.clicks;
+    cur.impr += r.impressions;
+    cur.posSum += r.positionSum;
+    pageAgg.set(p, cur);
+  }
+
+  const trackedQueries = Array.from(queryAgg.entries())
+    .map(([query, v]) => ({
+      query,
+      clicks: v.clicks,
+      impressions: v.impr,
+      ctr: v.impr > 0 ? Number(((v.clicks / v.impr) * 100).toFixed(2)) : 0,
+      position: v.impr > 0 ? Number((v.posSum / v.impr).toFixed(1)) : 0,
+      isBranded: v.isBranded,
+      intent: v.intent,
+    }))
+    .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions)
+    .slice(0, 50);
+
+  const trackedPages = Array.from(pageAgg.entries())
+    .map(([path, v]) => {
+      const g = ga4PathAgg.get(path) ?? { sessions: 0, engaged: 0, keyEvents: 0, revenue: 0 };
+      const metaEntry = siloMeta[v.fullUrl] ?? siloMeta[path] ?? {};
+      return {
+        pageUrl: v.fullUrl,
+        path,
+        clicks: v.clicks,
+        impressions: v.impr,
+        ctr: v.impr > 0 ? Number(((v.clicks / v.impr) * 100).toFixed(2)) : 0,
+        position: v.impr > 0 ? Number((v.posSum / v.impr).toFixed(1)) : 0,
+        ga4Sessions: g.sessions,
+        ga4EngagedSessions: g.engaged,
+        ga4KeyEvents: g.keyEvents,
+        targetKeywords: metaEntry.targetKeywords ?? [],
+      };
+    })
+    .sort((a, b) => b.clicks - a.clicks || b.ga4Sessions - a.ga4Sessions)
+    .slice(0, 50);
+
+  const cardData = {
+    brandedKeywords: {
+      brandedClicks,
+      brandedImpr,
+      nonBrandedClicks,
+      nonBrandedImpr,
+    },
+    intentSplit: Array.from(intentAgg.entries())
+      .map(([intent, v]) => ({
+        intent,
+        queries: v.queries.size,
+        clicks: v.clicks,
+        impressions: v.impressions,
+      }))
+      .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions)
+      .slice(0, 8),
+    conversionEvents: {
+      sessions: totalGa4Sess || series.reduce((s, p) => s + p.ga4Sessions, 0),
+      engagedSessions: totalEngaged,
+      keyEvents: totalGa4Ke || series.reduce((s, p) => s + p.ga4KeyEvents, 0),
+      revenue: totalRevenue,
+    },
+    userFlow: trackedPages.slice(0, 8),
+    trackedQueries,
+    trackedPages,
+    aiVisibility: {
+      cfAiBotReads: cfBotAgg._sum.requests ?? 0,
+      bingAiCitations: bingAiAgg._sum.citationCount ?? 0,
+      ga4AiSessions: aiChFacts.reduce((s, r) => s + r.sessions, 0),
+    },
+  };
+
   return {
     report: {
       id: report.id,
@@ -395,6 +617,7 @@ export async function buildReportTimeline(
       createdVia: report.createdVia,
       siloId: scope.siloId ?? null,
       scope,
+      cards: scope.cards ?? ["branded_keywords", "intent_split", "conversion_events", "user_flow"],
       properties: {
         gscProperty: report.site.gscProperty || null,
         ga4Property: report.site.ga4Property || null,
@@ -405,6 +628,8 @@ export async function buildReportTimeline(
     dateRange: { startDate, endDate },
     series,
     weeklySeries,
+    monthlySeries,
+    cardData,
     events,
     annotations: annotationRows.map((a) => ({ id: a.id, date: a.date, title: a.title, category: a.category })),
     googleUpdates,

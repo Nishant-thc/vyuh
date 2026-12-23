@@ -86,6 +86,7 @@ import {
 } from "@/lib/mcp/workspace";
 import {
   createMcpReport,
+  createMcpReportShareLink,
   deleteMcpReport,
   getMcpReport,
   getReportTimelineInsights,
@@ -2486,6 +2487,10 @@ export async function executeMcpTool(
         result = await getReportTimelineInsights(user, args as Parameters<typeof getReportTimelineInsights>[1]);
         break;
       }
+      if (act === "share") {
+        result = await createMcpReportShareLink(user, args as Parameters<typeof createMcpReportShareLink>[1]);
+        break;
+      }
       throw new Error(`Invalid report_manage action: ${act}`);
     }
     case "create_report":
@@ -2749,14 +2754,14 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
     group: "Custom Reports & Event Timeline",
     accessMode: "WRITE",
     description:
-      "Create/fetch custom reports, plot timeline events (e.g. meta tag updates), and get Before/After impact insights. Actions: create, list, get, update, delete, plot_event, get_insights.",
+      "Create/fetch custom reports, plot timeline events, share client links, and get Before/After impact insights. Actions: create, list, get, update, delete, plot_event, get_insights, share.",
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
         action: {
           type: "string",
-          enum: ["create", "list", "get", "update", "delete", "plot_event", "get_insights"],
+          enum: ["create", "list", "get", "update", "delete", "plot_event", "get_insights", "share"],
         },
         siteId: { type: "string" },
         reportId: { type: "string" },
@@ -2772,6 +2777,9 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
         removeUrls: { type: "array", items: { type: "string" } },
         urlRegex: { type: "string" },
         queryRegex: { type: "string" },
+        cards: { type: "array", items: { type: "string" } },
+        revoke: { type: "boolean" },
+        label: { type: "string" },
         metricKeys: { type: "array", items: { type: "string" } },
         cadence: { type: "string", enum: ["Weekly", "Monthly"] },
         date: { type: "string" },

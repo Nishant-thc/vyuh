@@ -50,6 +50,7 @@ export async function PATCH(
       addUrls?: string[];
       addQueries?: string[];
       urlRegex?: string;
+      cards?: string[];
     };
 
     const existing = await prisma.clientReport.findFirst({
@@ -76,6 +77,7 @@ export async function PATCH(
       nextScope.queries = Array.from(new Set([...curQueries, ...body.addQueries]));
     }
     if (body.urlRegex !== undefined) nextScope.urlRegex = body.urlRegex;
+    if (Array.isArray(body.cards)) nextScope.cards = body.cards;
 
     const updated = await prisma.clientReport.update({
       where: { id: existing.id },
@@ -83,7 +85,7 @@ export async function PATCH(
         ...(body.title !== undefined ? { title: body.title.trim() } : {}),
         ...(body.narrative !== undefined ? { narrative: body.narrative } : {}),
         ...(body.siloId !== undefined ? { siloId: body.siloId } : {}),
-        ...(body.scope !== undefined || body.addUrls?.length || body.addQueries?.length || body.urlRegex !== undefined
+        ...(body.scope !== undefined || body.addUrls?.length || body.addQueries?.length || body.urlRegex !== undefined || Array.isArray(body.cards)
           ? { scopeJson: JSON.stringify(nextScope) }
           : {}),
       },

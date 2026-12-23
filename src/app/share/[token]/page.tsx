@@ -7,6 +7,8 @@ import {
   getStrikingDistanceReport,
   getTechnicalSeoSummary,
 } from "@/lib/semantic/queries";
+import { buildReportTimeline } from "@/lib/semantic/report-timeline";
+import { ReportTimelineWorkspace } from "@/components/v4/ReportTimelineWorkspace";
 import { PrintButton } from "@/components/PrintButton";
 import {
   formatDeltaPercent,
@@ -88,7 +90,39 @@ export default async function ClientPortalSharePage({
     authorizedClientIds: [link.clientId],
   };
 
-  const modules = JSON.parse(link.report.modulesJson) as string[];
+  const parsedModules = JSON.parse(link.report.modulesJson) as unknown;
+  const isCustomReport =
+    !Array.isArray(parsedModules) ||
+    link.report.reportType === "CUSTOM_SHEET" ||
+    link.report.reportType === "SILO_TRACKER" ||
+    link.report.reportType === "QUERY_COHORT" ||
+    link.report.reportType === "PAGE_COHORT";
+
+  if (isCustomReport && !link.report.deletedAt) {
+    const timeline = await buildReportTimeline(link.report.id, { days: 60 });
+    return (
+      <div className="max-w-6xl mx-auto space-y-4 py-6 px-4 pb-12">
+        <div className="flex items-center justify-between text-[11px] font-mono-label text-[#6B6A64]">
+          <span>VYUH CLIENT REPORT · {link.report.client.name}</span>
+          <span>Live Auto-Updating View · Read-Only</span>
+        </div>
+        <ReportTimelineWorkspace
+          report={timeline.report}
+          series={timeline.series}
+          weeklySeries={timeline.weeklySeries}
+          monthlySeries={timeline.monthlySeries}
+          cardData={timeline.cardData}
+          events={timeline.events}
+          evaluations={[]}
+          overallVerdict="NEUTRAL"
+          initialTab="cards"
+          isClientShare={true}
+        />
+      </div>
+    );
+  }
+
+  const modules = Array.isArray(parsedModules) ? (parsedModules as string[]) : [];
   const branding = JSON.parse(link.report.client.brandingJson) as {
     primaryColor?: string;
     reportHeader?: string;
@@ -102,9 +136,9 @@ export default async function ClientPortalSharePage({
     }),
     modules.includes("striking_distance")
       ? getStrikingDistanceReport(scopedClientViewer, link.report.siteId, {
-          days: link.report.dateRangeDays,
-          limit: 8,
-        })
+        days: link.report.dateRangeDays,
+        limit: 8,
+      })
       : null,
     modules.includes("content_decay")
       ? getContentDecayReport(scopedClientViewer, link.report.siteId, { limit: 6 })
@@ -157,9 +191,8 @@ export default async function ClientPortalSharePage({
                 {formatNumber(overview.current.clicks)}
               </span>
               <span
-                className={`text-xs font-semibold ${
-                  overview.deltas.clicksPct >= 0 ? "text-emerald-700" : "text-rose-700"
-                }`}
+                className={`text-xs font-semibold ${overview.deltas.clicksPct >= 0 ? "text-emerald-700" : "text-rose-700"
+                  }`}
               >
                 {formatDeltaPercent(overview.deltas.clicksPct)}
               </span>
