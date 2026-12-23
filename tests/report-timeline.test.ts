@@ -78,7 +78,24 @@ describe("Custom Reports, Event Timeline & Impact Insights", () => {
     })) as { ok: boolean; undoToken: string };
     expect(updated.ok).toBe(true);
 
+    // Test adding a custom N-variation card with specific presentation
+    const cardAdded = (await executeMcpTool(auth, "report_manage", {
+      action: "add_card",
+      reportId: created.report.id,
+      card: {
+        title: "Hector Queries (Ranked Bars)",
+        source: "gsc",
+        dimension: "query",
+        metrics: ["clicks", "impressions"],
+        filters: { queryRegex: "hector" },
+        limit: 5,
+        presentation: "ranked_bars",
+      },
+    })) as { ok: boolean; undoToken: string };
+    expect(cardAdded.ok).toBe(true);
+
     // Clean up test records via undo_write
+    await executeMcpTool(auth, "undo_write", { undoToken: cardAdded.undoToken });
     await executeMcpTool(auth, "undo_write", { undoToken: updated.undoToken });
     await executeMcpTool(auth, "undo_write", { undoToken: plotted.undoToken });
     await executeMcpTool(auth, "undo_write", { undoToken: created.undoToken });

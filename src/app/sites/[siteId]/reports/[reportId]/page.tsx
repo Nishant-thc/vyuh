@@ -71,6 +71,7 @@ export default async function ReportDetailPage({
         weeklySeries={timeline.weeklySeries}
         monthlySeries={timeline.monthlySeries}
         cardData={timeline.cardData}
+        evaluatedCustomCards={timeline.evaluatedCustomCards}
         events={timeline.events}
         evaluations={insights.evaluations}
         overallVerdict={insights.overallVerdict}

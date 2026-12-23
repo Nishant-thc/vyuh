@@ -2474,6 +2474,13 @@ export async function executeMcpTool(
         result = await updateMcpReport(user, args as Parameters<typeof updateMcpReport>[1]);
         break;
       }
+      if (act === "add_card") {
+        result = await updateMcpReport(user, {
+          reportId: String(args.reportId),
+          addCustomCard: (args.card ?? args.addCustomCard) as Parameters<typeof updateMcpReport>[1]["addCustomCard"],
+        });
+        break;
+      }
       if (act === "delete") {
         result = await deleteMcpReport(user, args as Parameters<typeof deleteMcpReport>[1]);
         break;
@@ -2758,14 +2765,14 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
     group: "Custom Reports & Event Timeline",
     accessMode: "WRITE",
     description:
-      "Create/fetch custom reports, plot timeline events, share client links, and get Before/After impact insights. Actions: create, list, get, update, delete, plot_event, get_insights, share.",
+      "Create/fetch custom reports, add N custom cards with chosen presentation (kpi_grid|ranked_bars|split_comparison|table|trend_line), plot timeline events, share client links, and get Before/After insights. Actions: create, list, get, update, add_card, delete, plot_event, get_insights, share.",
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
         action: {
           type: "string",
-          enum: ["create", "list", "get", "update", "delete", "plot_event", "get_insights", "share"],
+          enum: ["create", "list", "get", "update", "add_card", "delete", "plot_event", "get_insights", "share"],
         },
         siteId: { type: "string" },
         reportId: { type: "string" },
@@ -2782,6 +2789,9 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
         urlRegex: { type: "string" },
         queryRegex: { type: "string" },
         cards: { type: "array", items: { type: "string" } },
+        customCards: { type: "array", items: { type: "object" }, description: "N custom card specs: { id, title, source, dimension, metrics[], filters?, limit?, presentation }" },
+        card: { type: "object", description: "Single custom card spec for action='add_card'" },
+        removeCustomCardId: { type: "string" },
         revoke: { type: "boolean" },
         label: { type: "string" },
         metricKeys: { type: "array", items: { type: "string" } },

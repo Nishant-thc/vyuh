@@ -51,6 +51,9 @@ export async function PATCH(
       addQueries?: string[];
       urlRegex?: string;
       cards?: string[];
+      customCards?: unknown[];
+      addCustomCard?: { id?: string; [k: string]: unknown };
+      removeCustomCardId?: string;
     };
 
     const existing = await prisma.clientReport.findFirst({
@@ -78,6 +81,16 @@ export async function PATCH(
     }
     if (body.urlRegex !== undefined) nextScope.urlRegex = body.urlRegex;
     if (Array.isArray(body.cards)) nextScope.cards = body.cards;
+    if (Array.isArray(body.customCards)) nextScope.customCards = body.customCards;
+    if (body.addCustomCard) {
+      const cur = Array.isArray(nextScope.customCards) ? (nextScope.customCards as Array<{ id?: string }>) : [];
+      const card = { ...body.addCustomCard, id: body.addCustomCard.id || `card_${Date.now().toString(36)}` };
+      nextScope.customCards = [...cur.filter((c) => c.id !== card.id), card];
+    }
+    if (body.removeCustomCardId) {
+      const cur = Array.isArray(nextScope.customCards) ? (nextScope.customCards as Array<{ id?: string }>) : [];
+      nextScope.customCards = cur.filter((c) => c.id !== body.removeCustomCardId);
+    }
 
     const updated = await prisma.clientReport.update({
       where: { id: existing.id },
@@ -85,7 +98,7 @@ export async function PATCH(
         ...(body.title !== undefined ? { title: body.title.trim() } : {}),
         ...(body.narrative !== undefined ? { narrative: body.narrative } : {}),
         ...(body.siloId !== undefined ? { siloId: body.siloId } : {}),
-        ...(body.scope !== undefined || body.addUrls?.length || body.addQueries?.length || body.urlRegex !== undefined || Array.isArray(body.cards)
+        ...(body.scope !== undefined || body.addUrls?.length || body.addQueries?.length || body.urlRegex !== undefined || Array.isArray(body.cards) || Array.isArray(body.customCards) || body.addCustomCard || body.removeCustomCardId
           ? { scopeJson: JSON.stringify(nextScope) }
           : {}),
       },

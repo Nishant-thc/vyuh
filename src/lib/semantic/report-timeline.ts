@@ -3,6 +3,33 @@ import { resolveSiteDateWindow } from "@/lib/semantic/queries";
 import { GOOGLE_SEARCH_UPDATES } from "@/lib/mcp/client-rules";
 import { normalizeUrlPath } from "@/lib/semantic/unified-intelligence";
 
+export interface CustomReportCardSpec {
+  id: string;
+  title: string;
+  subtitle?: string;
+  source: "gsc" | "ga4" | "bing" | "cloudflare" | "combined";
+  dimension: "query" | "page" | "intent" | "brand" | "device" | "country" | "channel" | "bot" | "date" | "summary";
+  metrics: string[];
+  filters?: {
+    queryRegex?: string;
+    urlRegex?: string;
+    isBranded?: boolean;
+    intent?: string;
+    minPosition?: number;
+    maxPosition?: number;
+    minImpressions?: number;
+  };
+  sortBy?: string;
+  limit?: number;
+  presentation: "kpi_grid" | "ranked_bars" | "split_comparison" | "table" | "trend_line";
+}
+
+export interface EvaluatedCustomCard {
+  spec: CustomReportCardSpec;
+  totals: Record<string, number>;
+  rows: Array<Record<string, string | number>>;
+}
+
 export interface ReportScope {
   queries: string[];
   urls: string[];
@@ -10,6 +37,7 @@ export interface ReportScope {
   queryRegex?: string;
   siloId?: string | null;
   cards?: string[];
+  customCards?: CustomReportCardSpec[];
 }
 
 export interface TimelinePoint {
@@ -123,6 +151,7 @@ export async function resolveReportScope(report: {
   const cards = Array.isArray(scopeObj.cards) && scopeObj.cards.length > 0
     ? scopeObj.cards
     : ["branded_keywords", "intent_split", "conversion_events", "user_flow"];
+  const customCards = Array.isArray(scopeObj.customCards) ? scopeObj.customCards : [];
 
   if (groupId) {
     const group = await prisma.trackedGroup.findFirst({
@@ -145,6 +174,7 @@ export async function resolveReportScope(report: {
     queryRegex: scopeObj.queryRegex,
     siloId: groupId,
     cards,
+    customCards,
   };
 }
 
@@ -606,6 +636,177 @@ export async function buildReportTimeline(
     },
   };
 
+  // Evaluate dynamic N-variation CustomReportCardSpec[] cards
+  const customSpecs = scope.customCards ?? [];
+  const needDims = customSpecs.some((c) => c.dimension === "device" || c.dimension === "country");
+  const needCh = customSpecs.some((c) => c.dimension === "channel");
+  const needBots = customSpecs.some((c) => c.dimension === "bot" || c.source === "cloudflare");
+  const needBingQ = customSpecs.some((c) => c.source === "bing" && c.dimension === "query");
+
+  const [dimFacts, chFacts, botFacts, bingQFacts] = await Promise.all([
+    needDims
+      ? prisma.gscDimensionFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      : Promise.resolve([]),
+    needCh
+      ? prisma.ga4ChannelFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      : Promise.resolve([]),
+    needBots
+      ? prisma.crawlerLogSummary.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      : Promise.resolve([]),
+    needBingQ
+      ? prisma.bingQueryFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      : Promise.resolve([]),
+  ]);
+
+  const evaluatedCustomCards: EvaluatedCustomCard[] = customSpecs.map((spec) => {
+    const lim = Math.min(25, Math.max(1, spec.limit ?? 8));
+    const qRe = spec.filters?.queryRegex ? new RegExp(spec.filters.queryRegex, "i") : null;
+    const uRe = spec.filters?.urlRegex ? new RegExp(spec.filters.urlRegex, "i") : null;
+    let rows: Array<Record<string, string | number>> = [];
+
+    if (spec.dimension === "query" && spec.source === "bing") {
+      const agg = new Map<string, { clicks: number; impressions: number; posSum: number }>();
+      for (const r of bingQFacts) {
+        if (qRe && !qRe.test(r.query)) continue;
+        const cur = agg.get(r.query) ?? { clicks: 0, impressions: 0, posSum: 0 };
+        cur.clicks += r.clicks;
+        cur.impressions += r.impressions;
+        cur.posSum += r.positionSum;
+        agg.set(r.query, cur);
+      }
+      rows = Array.from(agg.entries()).map(([label, v]) => ({
+        label,
+        clicks: v.clicks,
+        impressions: v.impressions,
+        ctr: v.impressions > 0 ? Number(((v.clicks / v.impressions) * 100).toFixed(2)) : 0,
+        position: v.impressions > 0 ? Number((v.posSum / v.impressions).toFixed(1)) : 0,
+      }));
+    } else if (spec.dimension === "query") {
+      rows = Array.from(queryAgg.entries())
+        .filter(([q, v]) => {
+          if (qRe && !qRe.test(q)) return false;
+          if (spec.filters?.isBranded !== undefined && v.isBranded !== spec.filters.isBranded) return false;
+          if (spec.filters?.intent && v.intent.toLowerCase() !== spec.filters.intent.toLowerCase()) return false;
+          const pos = v.impr > 0 ? v.posSum / v.impr : 0;
+          if (spec.filters?.minPosition !== undefined && pos < spec.filters.minPosition) return false;
+          if (spec.filters?.maxPosition !== undefined && pos > spec.filters.maxPosition) return false;
+          if (spec.filters?.minImpressions !== undefined && v.impr < spec.filters.minImpressions) return false;
+          return true;
+        })
+        .map(([label, v]) => ({
+          label,
+          clicks: v.clicks,
+          impressions: v.impr,
+          ctr: v.impr > 0 ? Number(((v.clicks / v.impr) * 100).toFixed(2)) : 0,
+          position: v.impr > 0 ? Number((v.posSum / v.impr).toFixed(1)) : 0,
+        }));
+    } else if (spec.dimension === "page") {
+      rows = trackedPages
+        .filter((p) => (!uRe || uRe.test(p.pageUrl)) && (spec.filters?.minImpressions === undefined || p.impressions >= spec.filters.minImpressions))
+        .map((p) => ({
+          label: p.path,
+          clicks: p.clicks,
+          impressions: p.impressions,
+          ctr: p.ctr,
+          position: p.position,
+          sessions: p.ga4Sessions,
+          keyEvents: p.ga4KeyEvents,
+        }));
+    } else if (spec.dimension === "intent") {
+      rows = cardData.intentSplit.map((i) => ({
+        label: i.intent,
+        queries: i.queries,
+        clicks: i.clicks,
+        impressions: i.impressions,
+      }));
+    } else if (spec.dimension === "brand") {
+      rows = [
+        { label: "Branded", clicks: brandedClicks, impressions: brandedImpr },
+        { label: "Non-Branded", clicks: nonBrandedClicks, impressions: nonBrandedImpr },
+      ];
+    } else if (spec.dimension === "device" || spec.dimension === "country") {
+      const targetType = spec.dimension === "device" ? "DEVICE" : "COUNTRY";
+      const agg = new Map<string, { clicks: number; impressions: number; posSum: number }>();
+      for (const r of dimFacts) {
+        if (r.dimensionType !== targetType) continue;
+        const cur = agg.get(r.dimensionValue) ?? { clicks: 0, impressions: 0, posSum: 0 };
+        cur.clicks += r.clicks;
+        cur.impressions += r.impressions;
+        cur.posSum += r.positionSum;
+        agg.set(r.dimensionValue, cur);
+      }
+      rows = Array.from(agg.entries()).map(([label, v]) => ({
+        label,
+        clicks: v.clicks,
+        impressions: v.impressions,
+        ctr: v.impressions > 0 ? Number(((v.clicks / v.impressions) * 100).toFixed(2)) : 0,
+        position: v.impressions > 0 ? Number((v.posSum / v.impressions).toFixed(1)) : 0,
+      }));
+    } else if (spec.dimension === "channel") {
+      const agg = new Map<string, { sessions: number; keyEvents: number; revenue: number }>();
+      for (const r of chFacts) {
+        const cur = agg.get(r.channel) ?? { sessions: 0, keyEvents: 0, revenue: 0 };
+        cur.sessions += r.sessions;
+        cur.keyEvents += r.keyEvents;
+        cur.revenue += r.revenue;
+        agg.set(r.channel, cur);
+      }
+      rows = Array.from(agg.entries()).map(([label, v]) => ({
+        label,
+        sessions: v.sessions,
+        keyEvents: v.keyEvents,
+        revenue: Number(v.revenue.toFixed(2)),
+      }));
+    } else if (spec.dimension === "bot") {
+      const agg = new Map<string, { requests: number; urlsCrawled: number; errors: number }>();
+      for (const r of botFacts) {
+        const cur = agg.get(r.botFamily) ?? { requests: 0, urlsCrawled: 0, errors: 0 };
+        cur.requests += r.requests;
+        cur.urlsCrawled = Math.max(cur.urlsCrawled, r.urlsCrawled);
+        cur.errors += r.status4xx + r.status5xx;
+        agg.set(r.botFamily, cur);
+      }
+      rows = Array.from(agg.entries()).map(([label, v]) => ({
+        label,
+        requests: v.requests,
+        urlsCrawled: v.urlsCrawled,
+        errors: v.errors,
+      }));
+    } else if (spec.dimension === "date") {
+      rows = series.slice(-lim).map((p) => ({
+        label: p.date,
+        clicks: p.gscClicks,
+        impressions: p.gscImpressions,
+        ctr: p.gscCtr,
+        position: p.gscPosition,
+        sessions: p.ga4Sessions,
+        keyEvents: p.ga4KeyEvents,
+      }));
+    } else {
+      rows = [
+        {
+          label: "Total",
+          clicks: series.reduce((s, p) => s + p.gscClicks, 0),
+          impressions: series.reduce((s, p) => s + p.gscImpressions, 0),
+          sessions: series.reduce((s, p) => s + p.ga4Sessions, 0),
+          keyEvents: series.reduce((s, p) => s + p.ga4KeyEvents, 0),
+          bingClicks: series.reduce((s, p) => s + p.bingClicks, 0),
+        },
+      ];
+    }
+
+    const sortKey = spec.sortBy ?? spec.metrics[0] ?? "clicks";
+    if (spec.dimension !== "date") {
+      rows.sort((a, b) => Number(b[sortKey] ?? 0) - Number(a[sortKey] ?? 0));
+    }
+    const sliced = rows.slice(0, lim);
+    const totals: Record<string, number> = {};
+    for (const m of spec.metrics) {
+      totals[m] = sliced.reduce((s, r) => s + Number(r[m] ?? 0), 0);
+    }
+    return { spec, totals, rows: sliced };
+  });
+
   return {
     report: {
       id: report.id,
@@ -618,6 +819,7 @@ export async function buildReportTimeline(
       siloId: scope.siloId ?? null,
       scope,
       cards: scope.cards ?? ["branded_keywords", "intent_split", "conversion_events", "user_flow"],
+      customCards: scope.customCards ?? [],
       properties: {
         gscProperty: report.site.gscProperty || null,
         ga4Property: report.site.ga4Property || null,
@@ -630,6 +832,7 @@ export async function buildReportTimeline(
     weeklySeries,
     monthlySeries,
     cardData,
+    evaluatedCustomCards,
     events,
     annotations: annotationRows.map((a) => ({ id: a.id, date: a.date, title: a.title, category: a.category })),
     googleUpdates,

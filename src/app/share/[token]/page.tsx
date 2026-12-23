@@ -112,6 +112,7 @@ export default async function ClientPortalSharePage({
           weeklySeries={timeline.weeklySeries}
           monthlySeries={timeline.monthlySeries}
           cardData={timeline.cardData}
+          evaluatedCustomCards={timeline.evaluatedCustomCards}
           events={timeline.events}
           evaluations={[]}
           overallVerdict="NEUTRAL"

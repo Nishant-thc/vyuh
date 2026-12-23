@@ -23,6 +23,7 @@ import type {
   PlottedReportEvent,
   EventImpactEvaluation,
   EventImpactVerdict,
+  EvaluatedCustomCard,
 } from "@/lib/semantic/report-timeline";
 import { formatCompact } from "@/components/v4/format";
 
@@ -153,6 +154,7 @@ export function ReportTimelineWorkspace({
   weeklySeries = [],
   monthlySeries = [],
   cardData,
+  evaluatedCustomCards = [],
   events,
   evaluations,
   overallVerdict,
@@ -181,6 +183,7 @@ export function ReportTimelineWorkspace({
   weeklySeries?: WeeklyBucketRow[];
   monthlySeries?: MonthlyBucketRow[];
   cardData?: ReportCardData;
+  evaluatedCustomCards?: EvaluatedCustomCard[];
   events: PlottedReportEvent[];
   evaluations: EventImpactEvaluation[];
   overallVerdict: EventImpactVerdict;
@@ -220,6 +223,13 @@ export function ReportTimelineWorkspace({
   const [activeCards, setActiveCards] = useState<string[]>(
     report.cards?.length ? report.cards : ["branded_keywords", "intent_split", "conversion_events", "user_flow"]
   );
+  const [newCardTitle, setNewCardTitle] = useState("");
+  const [newCardSource, setNewCardSource] = useState<"gsc" | "ga4" | "bing" | "cloudflare" | "combined">("gsc");
+  const [newCardDim, setNewCardDim] = useState<"query" | "page" | "intent" | "brand" | "device" | "country" | "channel" | "bot">("query");
+  const [newCardMetric, setNewCardMetric] = useState("clicks");
+  const [newCardRegex, setNewCardRegex] = useState("");
+  const [newCardPres, setNewCardPres] = useState<"ranked_bars" | "table" | "kpi_grid" | "split_comparison" | "trend_line">("ranked_bars");
+  const [savingCard, setSavingCard] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const [copiedSheet, setCopiedSheet] = useState(false);
@@ -359,21 +369,85 @@ export function ReportTimelineWorkspace({
     }
   }
 
+  async function handleAddCustomCard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newCardTitle.trim()) return;
+    setSavingCard(true);
+    try {
+      const res = await fetch(`/api/reports/${report.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          addCustomCard: {
+            title: newCardTitle.trim(),
+            source: newCardSource,
+            dimension: newCardDim,
+            metrics: [newCardMetric, "impressions", "ctr", "position"].filter((v, i, a) => a.indexOf(v) === i),
+            ...(newCardRegex.trim()
+              ? {
+                  filters:
+                    newCardDim === "page"
+                      ? { urlRegex: newCardRegex.trim() }
+                      : { queryRegex: newCardRegex.trim() },
+                }
+              : {}),
+            limit: 8,
+            presentation: newCardPres,
+          },
+        }),
+      });
+      if (res.ok) {
+        setNewCardTitle("");
+        setNewCardRegex("");
+        setShowAddCard(false);
+        router.refresh();
+      }
+    } finally {
+      setSavingCard(false);
+    }
+  }
+
+  async function handleRemoveCustomCard(cardId: string) {
+    await fetch(`/api/reports/${report.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ removeCustomCardId: cardId }),
+    });
+    router.refresh();
+  }
+
   async function handleCopySheetTsv() {
     let lines: string[] = [];
+    const wowMetricDefs: Array<{ label: string; get: (w: WeeklyBucketRow) => string | number }> = [
+      { label: "GSC Clicks", get: (w) => w.gscClicks },
+      { label: "GSC Impressions", get: (w) => w.gscImpressions },
+      { label: "GSC CTR %", get: (w) => `${w.gscCtr}%` },
+      { label: "GSC Avg Position", get: (w) => w.gscPosition },
+      { label: "GA4 Sessions", get: (w) => w.ga4Sessions },
+      { label: "GA4 Key Events", get: (w) => w.ga4KeyEvents },
+      { label: "Bing Clicks", get: (w) => w.bingClicks },
+      { label: "Bing Impressions", get: (w) => w.bingImpressions },
+    ];
+    const momMetricDefs: Array<{ label: string; get: (m: MonthlyBucketRow) => string | number }> = [
+      { label: "GSC Clicks", get: (m) => m.gscClicks },
+      { label: "GSC Impressions", get: (m) => m.gscImpressions },
+      { label: "GSC CTR %", get: (m) => `${m.gscCtr}%` },
+      { label: "GSC Avg Position", get: (m) => m.gscPosition },
+      { label: "GA4 Sessions", get: (m) => m.ga4Sessions },
+      { label: "GA4 Key Events", get: (m) => m.ga4KeyEvents },
+      { label: "Bing Clicks", get: (m) => m.bingClicks },
+      { label: "Bing Impressions", get: (m) => m.bingImpressions },
+    ];
+
     if (reportViewMode === "wow") {
       lines = [
-        ["Week", "GSC Clicks", "WoW %", "Impressions", "CTR %", "Avg Pos", "GA4 Sessions", "WoW %", "Bing Clicks"].join("\t"),
-        ...weeklySeries.map((w) =>
-          [w.weekLabel, w.gscClicks, w.clicksDeltaPct ?? "", w.gscImpressions, w.gscCtr, w.gscPosition, w.ga4Sessions, w.sessionsDeltaPct ?? "", w.bingClicks].join("\t")
-        ),
+        ["Metric", ...weeklySeries.map((w) => w.weekLabel)].join("\t"),
+        ...wowMetricDefs.map((m) => [m.label, ...weeklySeries.map((w) => m.get(w))].join("\t")),
       ];
     } else if (reportViewMode === "mom") {
       lines = [
-        ["Month", "GSC Clicks", "MoM %", "Impressions", "CTR %", "Avg Pos", "GA4 Sessions", "MoM %", "Bing Clicks"].join("\t"),
-        ...monthlySeries.map((m) =>
-          [m.month, m.gscClicks, m.clicksDeltaPct ?? "", m.gscImpressions, m.gscCtr, m.gscPosition, m.ga4Sessions, m.sessionsDeltaPct ?? "", m.bingClicks].join("\t")
-        ),
+        ["Metric", ...monthlySeries.map((m) => m.month)].join("\t"),
+        ...momMetricDefs.map((md) => [md.label, ...monthlySeries.map((m) => md.get(m))].join("\t")),
       ];
     } else if (reportViewMode === "keywords") {
       lines = [
@@ -780,24 +854,180 @@ export function ReportTimelineWorkspace({
           )}
 
           {showAddCard && !isClientShare && (
-            <div className="bg-white border border-[#E7E3DA] rounded-[18px] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {AVAILABLE_CARDS.map((c) => {
-                const enabled = activeCards.includes(c.id);
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => handleToggleCard(c.id)}
-                    className={`text-left rounded-xl border p-3 transition-colors ${
-                      enabled ? "border-[#141413] bg-[#FAF8F4]" : "border-[#E7E3DA] bg-white opacity-70"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[12px] font-semibold text-[#141413]">
-                      <span>{c.label}</span>
-                      <span>{enabled ? "✓" : "+"}</span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-[#5C5B55]">{c.desc}</div>
+            <div className="bg-white border border-[#E7E3DA] rounded-[18px] p-4 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {AVAILABLE_CARDS.map((c) => {
+                  const enabled = activeCards.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleToggleCard(c.id)}
+                      className={`text-left rounded-xl border p-3 transition-colors ${
+                        enabled ? "border-[#141413] bg-[#FAF8F4]" : "border-[#E7E3DA] bg-white opacity-70"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[12px] font-semibold text-[#141413]">
+                        <span>{c.label}</span>
+                        <span>{enabled ? "✓" : "+"}</span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#5C5B55]">{c.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form onSubmit={handleAddCustomCard} className="pt-3 border-t border-[#EFECE4] grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div className="md:col-span-3">
+                  <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">Custom Card Title</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Hector EV Queries"
+                    value={newCardTitle}
+                    onChange={(e) => setNewCardTitle(e.target.value)}
+                    className="w-full rounded-lg border border-[#DCD7CA] px-2.5 py-1.5 text-[12px]"
+                    required
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">Source</label>
+                  <select value={newCardSource} onChange={(e) => setNewCardSource(e.target.value as typeof newCardSource)} className="w-full rounded-lg border border-[#DCD7CA] px-2 py-1.5 text-[12px] bg-white">
+                    <option value="gsc">GSC</option>
+                    <option value="ga4">GA4</option>
+                    <option value="bing">Bing</option>
+                    <option value="cloudflare">Cloudflare</option>
+                    <option value="combined">Combined</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">Dimension</label>
+                  <select value={newCardDim} onChange={(e) => setNewCardDim(e.target.value as typeof newCardDim)} className="w-full rounded-lg border border-[#DCD7CA] px-2 py-1.5 text-[12px] bg-white">
+                    <option value="query">Query</option>
+                    <option value="page">Page</option>
+                    <option value="intent">Intent</option>
+                    <option value="brand">Brand Split</option>
+                    <option value="device">Device</option>
+                    <option value="country">Country</option>
+                    <option value="channel">GA4 Channel</option>
+                    <option value="bot">CF Bot</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">Presentation</label>
+                  <select value={newCardPres} onChange={(e) => setNewCardPres(e.target.value as typeof newCardPres)} className="w-full rounded-lg border border-[#DCD7CA] px-2 py-1.5 text-[12px] bg-white">
+                    <option value="ranked_bars">Ranked Bars</option>
+                    <option value="table">Data Table</option>
+                    <option value="kpi_grid">KPI Grid</option>
+                    <option value="split_comparison">Split Comparison</option>
+                    <option value="trend_line">Trend Sparkline</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-mono-label text-[10px] uppercase text-[#6B6A64] mb-1">Filter Regex (opt)</label>
+                  <input
+                    type="text"
+                    placeholder="hector|ev"
+                    value={newCardRegex}
+                    onChange={(e) => setNewCardRegex(e.target.value)}
+                    className="w-full rounded-lg border border-[#DCD7CA] px-2.5 py-1.5 text-[12px]"
+                  />
+                </div>
+                <div className="md:col-span-1">
+                  <button type="submit" disabled={savingCard} className="w-full rounded-lg bg-[#141413] px-2.5 py-1.5 text-[12px] font-medium text-white">
+                    {savingCard ? "…" : "Add"}
                   </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* Custom N-Variation Cards (Created by Claude MCP or Custom Card Builder) */}
+          {evaluatedCustomCards.length > 0 && (
+            <div className="grid grid-cols-12 gap-3.5">
+              {evaluatedCustomCards.map(({ spec, totals, rows }) => {
+                const primaryMetric = spec.metrics[0] ?? "clicks";
+                const maxVal = Math.max(...rows.map((r) => Number(r[primaryMetric] ?? 0)), 1);
+                return (
+                  <div key={spec.id} className="col-span-12 md:col-span-6 bg-white border border-[#E7E3DA] rounded-[18px] p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono-label text-[10px] uppercase text-[#3B6FD8]">
+                          {spec.source} · {spec.dimension} · {spec.presentation.replace("_", " ")}
+                        </div>
+                        <h4 className="text-[14px] font-semibold text-[#141413]">{spec.title}</h4>
+                      </div>
+                      {!isClientShare && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomCard(spec.id)}
+                          className="text-[11px] text-[#6B6A64] hover:text-[#B33622]"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    {spec.presentation === "kpi_grid" && (
+                      <div className="grid grid-cols-3 gap-2 text-[12px]">
+                        {Object.entries(totals).slice(0, 3).map(([k, v]) => (
+                          <div key={k} className="rounded-lg bg-[#FAF8F4] border border-[#EFECE4] p-2.5">
+                            <div className="text-[10px] uppercase text-[#6B6A64]">{k}</div>
+                            <div className="font-bold text-[16px] text-[#141413]">{formatCompact(Math.round(v))}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {(spec.presentation === "ranked_bars" || spec.presentation === "split_comparison") && (
+                      <div className="space-y-1.5 text-[12px]">
+                        {rows.map((r, idx) => {
+                          const v = Number(r[primaryMetric] ?? 0);
+                          const pct = Math.max(4, Math.round((v / maxVal) * 100));
+                          return (
+                            <div key={`${r.label}-${idx}`} className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[#141413]">{String(r.label)}</span>
+                                <span className="shrink-0 font-mono-label text-[11px] text-[#5C5B55]">
+                                  {formatCompact(v)} {primaryMetric}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-[#F1EDE4]">
+                                <div className="h-1.5 rounded-full bg-[#3B6FD8]" style={{ width: `${pct}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {rows.length === 0 && <div className="text-[12px] text-[#6B6A64]">No matching rows in this window.</div>}
+                      </div>
+                    )}
+
+                    {(spec.presentation === "table" || spec.presentation === "trend_line") && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px]">
+                          <thead>
+                            <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                              <th className="pb-1 pr-2">{spec.dimension}</th>
+                              {spec.metrics.slice(0, 4).map((m) => (
+                                <th key={m} className="pb-1 px-1.5 text-right">{m}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F4F1EA]">
+                            {rows.map((r, idx) => (
+                              <tr key={`${r.label}-${idx}`}>
+                                <td className="py-1 pr-2 max-w-[180px] truncate text-[#141413]">{String(r.label)}</td>
+                                {spec.metrics.slice(0, 4).map((m) => (
+                                  <td key={m} className="py-1 px-1.5 text-right tabular-nums text-[#5C5B55]">
+                                    {r[m] !== undefined ? String(r[m]) : "—"}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1071,95 +1301,113 @@ export function ReportTimelineWorkspace({
           </div>
 
           <div className="overflow-x-auto">
-            {reportViewMode === "wow" && (
-              <table className="w-full text-[12px]">
-                <thead>
-                  <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
-                    <th className="pb-2 pr-3">Week</th>
-                    <th className="pb-2 px-2 text-right">GSC Clicks</th>
-                    <th className="pb-2 px-2 text-right">WoW</th>
-                    <th className="pb-2 px-2 text-right">Impressions</th>
-                    <th className="pb-2 px-2 text-right">CTR</th>
-                    <th className="pb-2 px-2 text-right">Avg Pos</th>
-                    <th className="pb-2 px-2 text-right">GA4 Sessions</th>
-                    <th className="pb-2 px-2 text-right">WoW</th>
-                    <th className="pb-2 pl-2 text-right">Bing Clicks</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F4F1EA]">
-                  {[...weeklySeries].reverse().map((w) => (
-                    <tr key={w.weekLabel} className="hover:bg-[#FAF8F4]">
-                      <td className="py-2 pr-3 font-mono-label text-[#141413]">{w.weekLabel}</td>
-                      <td className="py-2 px-2 text-right tabular-nums font-medium">{formatCompact(w.gscClicks)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">
-                        {w.clicksDeltaPct !== null ? (
-                          <span className={w.clicksDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                            {w.clicksDeltaPct >= 0 ? "+" : ""}{w.clicksDeltaPct}%
-                          </span>
-                        ) : "—"}
-                      </td>
-                      <td className="py-2 px-2 text-right tabular-nums">{formatCompact(w.gscImpressions)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{w.gscCtr}%</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{w.gscPosition || "—"}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{formatCompact(w.ga4Sessions)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">
-                        {w.sessionsDeltaPct !== null ? (
-                          <span className={w.sessionsDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                            {w.sessionsDeltaPct >= 0 ? "+" : ""}{w.sessionsDeltaPct}%
-                          </span>
-                        ) : "—"}
-                      </td>
-                      <td className="py-2 pl-2 text-right tabular-nums">{formatCompact(w.bingClicks)}</td>
+            {reportViewMode === "wow" && (() => {
+              const wowRows: Array<{ label: string; values: Array<string | number>; deltaPct?: number | null }> = [
+                {
+                  label: "GSC Clicks",
+                  values: weeklySeries.map((w) => formatCompact(w.gscClicks)),
+                  deltaPct: weeklySeries[weeklySeries.length - 1]?.clicksDeltaPct ?? null,
+                },
+                {
+                  label: "GSC Impressions",
+                  values: weeklySeries.map((w) => formatCompact(w.gscImpressions)),
+                  deltaPct: weeklySeries[weeklySeries.length - 1]?.impressionsDeltaPct ?? null,
+                },
+                { label: "GSC CTR %", values: weeklySeries.map((w) => `${w.gscCtr}%`) },
+                { label: "GSC Avg Position", values: weeklySeries.map((w) => w.gscPosition || "—") },
+                {
+                  label: "GA4 Sessions",
+                  values: weeklySeries.map((w) => formatCompact(w.ga4Sessions)),
+                  deltaPct: weeklySeries[weeklySeries.length - 1]?.sessionsDeltaPct ?? null,
+                },
+                { label: "GA4 Key Events", values: weeklySeries.map((w) => formatCompact(w.ga4KeyEvents)) },
+                { label: "Bing Clicks", values: weeklySeries.map((w) => formatCompact(w.bingClicks)) },
+                { label: "Bing Impressions", values: weeklySeries.map((w) => formatCompact(w.bingImpressions)) },
+              ];
+              return (
+                <table className="w-full text-[12px]">
+                  <thead>
+                    <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                      <th className="pb-2 pr-4 sticky left-0 bg-white">Metric (Col A)</th>
+                      {weeklySeries.map((w) => (
+                        <th key={w.weekLabel} className="pb-2 px-2.5 text-right whitespace-nowrap">
+                          {w.weekLabel}
+                        </th>
+                      ))}
+                      <th className="pb-2 pl-2.5 text-right">Latest WoW</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+                  </thead>
+                  <tbody className="divide-y divide-[#F4F1EA]">
+                    {wowRows.map((row) => (
+                      <tr key={row.label} className="hover:bg-[#FAF8F4]">
+                        <td className="py-2 pr-4 font-medium text-[#141413] sticky left-0 bg-white">{row.label}</td>
+                        {row.values.map((val, i) => (
+                          <td key={i} className="py-2 px-2.5 text-right tabular-nums text-[#141413]">{val}</td>
+                        ))}
+                        <td className="py-2 pl-2.5 text-right tabular-nums">
+                          {row.deltaPct !== undefined && row.deltaPct !== null ? (
+                            <span className={row.deltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
+                              {row.deltaPct >= 0 ? "+" : ""}{row.deltaPct}%
+                            </span>
+                          ) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              );
+            })()}
 
-            {reportViewMode === "mom" && (
-              <table className="w-full text-[12px]">
-                <thead>
-                  <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
-                    <th className="pb-2 pr-3">Month</th>
-                    <th className="pb-2 px-2 text-right">GSC Clicks</th>
-                    <th className="pb-2 px-2 text-right">MoM</th>
-                    <th className="pb-2 px-2 text-right">Impressions</th>
-                    <th className="pb-2 px-2 text-right">CTR</th>
-                    <th className="pb-2 px-2 text-right">Avg Pos</th>
-                    <th className="pb-2 px-2 text-right">GA4 Sessions</th>
-                    <th className="pb-2 px-2 text-right">MoM</th>
-                    <th className="pb-2 pl-2 text-right">Bing Clicks</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F4F1EA]">
-                  {[...monthlySeries].reverse().map((m) => (
-                    <tr key={m.month} className="hover:bg-[#FAF8F4]">
-                      <td className="py-2 pr-3 font-mono-label text-[#141413]">{m.month}</td>
-                      <td className="py-2 px-2 text-right tabular-nums font-medium">{formatCompact(m.gscClicks)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">
-                        {m.clicksDeltaPct !== null ? (
-                          <span className={m.clicksDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                            {m.clicksDeltaPct >= 0 ? "+" : ""}{m.clicksDeltaPct}%
-                          </span>
-                        ) : "—"}
-                      </td>
-                      <td className="py-2 px-2 text-right tabular-nums">{formatCompact(m.gscImpressions)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{m.gscCtr}%</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{m.gscPosition || "—"}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">{formatCompact(m.ga4Sessions)}</td>
-                      <td className="py-2 px-2 text-right tabular-nums">
-                        {m.sessionsDeltaPct !== null ? (
-                          <span className={m.sessionsDeltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                            {m.sessionsDeltaPct >= 0 ? "+" : ""}{m.sessionsDeltaPct}%
-                          </span>
-                        ) : "—"}
-                      </td>
-                      <td className="py-2 pl-2 text-right tabular-nums">{formatCompact(m.bingClicks)}</td>
+            {reportViewMode === "mom" && (() => {
+              const momRows: Array<{ label: string; values: Array<string | number>; deltaPct?: number | null }> = [
+                {
+                  label: "GSC Clicks",
+                  values: monthlySeries.map((m) => formatCompact(m.gscClicks)),
+                  deltaPct: monthlySeries[monthlySeries.length - 1]?.clicksDeltaPct ?? null,
+                },
+                { label: "GSC Impressions", values: monthlySeries.map((m) => formatCompact(m.gscImpressions)) },
+                { label: "GSC CTR %", values: monthlySeries.map((m) => `${m.gscCtr}%`) },
+                { label: "GSC Avg Position", values: monthlySeries.map((m) => m.gscPosition || "—") },
+                {
+                  label: "GA4 Sessions",
+                  values: monthlySeries.map((m) => formatCompact(m.ga4Sessions)),
+                  deltaPct: monthlySeries[monthlySeries.length - 1]?.sessionsDeltaPct ?? null,
+                },
+                { label: "GA4 Key Events", values: monthlySeries.map((m) => formatCompact(m.ga4KeyEvents)) },
+                { label: "Bing Clicks", values: monthlySeries.map((m) => formatCompact(m.bingClicks)) },
+                { label: "Bing Impressions", values: monthlySeries.map((m) => formatCompact(m.bingImpressions)) },
+              ];
+              return (
+                <table className="w-full text-[12px]">
+                  <thead>
+                    <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
+                      <th className="pb-2 pr-4 sticky left-0 bg-white">Metric (Col A)</th>
+                      {monthlySeries.map((m) => (
+                        <th key={m.month} className="pb-2 px-2.5 text-right whitespace-nowrap">{m.month}</th>
+                      ))}
+                      <th className="pb-2 pl-2.5 text-right">Latest MoM</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+                  </thead>
+                  <tbody className="divide-y divide-[#F4F1EA]">
+                    {momRows.map((row) => (
+                      <tr key={row.label} className="hover:bg-[#FAF8F4]">
+                        <td className="py-2 pr-4 font-medium text-[#141413] sticky left-0 bg-white">{row.label}</td>
+                        {row.values.map((val, i) => (
+                          <td key={i} className="py-2 px-2.5 text-right tabular-nums text-[#141413]">{val}</td>
+                        ))}
+                        <td className="py-2 pl-2.5 text-right tabular-nums">
+                          {row.deltaPct !== undefined && row.deltaPct !== null ? (
+                            <span className={row.deltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
+                              {row.deltaPct >= 0 ? "+" : ""}{row.deltaPct}%
+                            </span>
+                          ) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              );
+            })()}
 
             {(reportViewMode === "blogs_keywords" || reportViewMode === "pages") && (
               <table className="w-full text-[12px]">

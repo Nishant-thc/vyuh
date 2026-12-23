@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
-import { buildReportTimeline, evaluateReportEvents } from "@/lib/semantic/report-timeline";
+import { buildReportTimeline, evaluateReportEvents, type CustomReportCardSpec } from "@/lib/semantic/report-timeline";
 import { takeSnapshots } from "@/lib/mcp/snapshots";
 import { approveMcpRequest } from "@/lib/mcp/workspace";
 
@@ -19,6 +19,7 @@ export async function createMcpReport(
     urlRegex?: string;
     queryRegex?: string;
     cards?: string[];
+    customCards?: CustomReportCardSpec[];
     metricKeys?: string[];
     cadence?: "Weekly" | "Monthly";
     narrative?: string;
@@ -63,6 +64,7 @@ export async function createMcpReport(
     ...(args.urlRegex ? { urlRegex: args.urlRegex } : {}),
     ...(args.queryRegex ? { queryRegex: args.queryRegex } : {}),
     ...(args.cards?.length ? { cards: args.cards } : {}),
+    ...(args.customCards?.length ? { customCards: args.customCards } : {}),
     siloId: args.siloId ?? null,
   });
 
@@ -199,6 +201,7 @@ export async function getMcpReport(
       bingClicks: timeline.series.reduce((s, p) => s + p.bingClicks, 0),
     },
     events: timeline.events,
+    ...(timeline.evaluatedCustomCards?.length ? { customCards: timeline.evaluatedCustomCards } : {}),
     ...(args.includeTimeline !== false
       ? isCompact
         ? {
@@ -234,6 +237,9 @@ export async function updateMcpReport(
     urlRegex?: string;
     queryRegex?: string;
     cards?: string[];
+    customCards?: CustomReportCardSpec[];
+    addCustomCard?: CustomReportCardSpec;
+    removeCustomCardId?: string;
     siloId?: string | null;
     dryRun?: boolean;
   }
@@ -252,6 +258,7 @@ export async function updateMcpReport(
     urlRegex?: string;
     queryRegex?: string;
     cards?: string[];
+    customCards?: CustomReportCardSpec[];
     siloId?: string | null;
   } = {};
   try {
@@ -278,6 +285,18 @@ export async function updateMcpReport(
   if (args.urlRegex !== undefined) nextScope.urlRegex = args.urlRegex;
   if (args.queryRegex !== undefined) nextScope.queryRegex = args.queryRegex;
   if (args.cards !== undefined) nextScope.cards = args.cards;
+  if (args.customCards !== undefined) nextScope.customCards = args.customCards;
+  if (args.addCustomCard) {
+    const cur = nextScope.customCards ?? [];
+    const cardWithId: CustomReportCardSpec = {
+      ...args.addCustomCard,
+      id: args.addCustomCard.id || `card_${Date.now().toString(36)}`,
+    };
+    nextScope.customCards = [...cur.filter((c) => c.id !== cardWithId.id), cardWithId];
+  }
+  if (args.removeCustomCardId) {
+    nextScope.customCards = (nextScope.customCards ?? []).filter((c) => c.id !== args.removeCustomCardId);
+  }
   if (args.siloId !== undefined) nextScope.siloId = args.siloId;
 
   if (args.dryRun) {
