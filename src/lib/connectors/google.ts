@@ -469,6 +469,13 @@ export async function syncLiveGscForSite(params: {
     sourceTotalsForReconciliation: sourceTotals,
   });
 
+  // Prune granular query/page rows older than 45 days to keep Postgres storage lean (GscDailyTotal keeps full history)
+  const retentionCutoff = isoDateDaysAgo(45);
+  await Promise.all([
+    prisma.gscQueryFact.deleteMany({ where: { siteId: params.siteId, date: { lt: retentionCutoff } } }),
+    prisma.gscPageFact.deleteMany({ where: { siteId: params.siteId, date: { lt: retentionCutoff } } }),
+  ]).catch(() => null);
+
   return {
     ...baseRes,
     daysRequested: days,

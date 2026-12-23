@@ -2508,18 +2508,22 @@ export async function executeMcpTool(
       throw new Error(`Unknown MCP tool: ${toolName}`);
   }
 
-  await recordAuditEvent({
-    orgId: user.orgId,
-    userId: user.id,
-    clientId: clientId ?? null,
-    channel: "MCP",
-    toolName,
-    action: `MCP_TOOL_${toolName.toUpperCase()}`,
-    dateRange,
-    target: siteId ?? clientId ?? "portfolio",
-    approvalState,
-    metadata: { clientApp },
-  });
+  try {
+    await recordAuditEvent({
+      orgId: user.orgId,
+      userId: user.id,
+      clientId: clientId ?? null,
+      channel: "MCP",
+      toolName,
+      action: `MCP_TOOL_${toolName.toUpperCase()}`,
+      dateRange,
+      target: siteId ?? clientId ?? "portfolio",
+      approvalState,
+      metadata: { clientApp },
+    });
+  } catch {
+    // Non-fatal: never block MCP reads/results if AuditLog write fails
+  }
 
   return sanitizeMcpPayload(result);
 }
