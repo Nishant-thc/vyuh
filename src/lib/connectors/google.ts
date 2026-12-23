@@ -21,7 +21,11 @@ export function getGoogleRedirectUri(): string {
   return process.env.GOOGLE_REDIRECT_URI || `${base}/api/auth/google/callback`;
 }
 
-export function buildGoogleAuthUrl(state: string, redirectUri?: string): string {
+export function buildGoogleAuthUrl(
+  state: string,
+  redirectUri?: string,
+  loginHint?: string
+): string {
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID ?? "",
     redirect_uri: redirectUri ?? getGoogleRedirectUri(),
@@ -31,6 +35,7 @@ export function buildGoogleAuthUrl(state: string, redirectUri?: string): string 
     prompt: "select_account consent",
     include_granted_scopes: "true",
     state,
+    ...(loginHint ? { login_hint: loginHint } : {}),
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
@@ -110,35 +115,52 @@ export async function getFreshGoogleAccessToken(connectionId: string): Promise<s
       throw new Error("Google refresh token missing — please reconnect Google account.");
     }
 
-    const res = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: process.env.GOOGLE_CLIENT_ID ?? "",
-        client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-        refresh_token: creds.refreshToken,
-        grant_type: "refresh_token",
-      }),
-    });
-    const json = (await res.json()) as {
-      access_token?: string;
-      expires_in?: number;
-      error_description?: string;
-    };
-    if (!res.ok || !json.access_token) {
-      await prisma.sourceConnection.update({
-        where: { id: connectionId },
-        data: {
-          status: "NEEDS_RECONNECT",
-          errorMessage: json.error_description ?? "Token refresh failed",
-        },
+    const refreshOnce = async () => {
+      const res = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: process.env.GOOGLE_CLIENT_ID ?? "",
+          client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+          refresh_token: creds.refreshToken!,
+          grant_type: "refresh_token",
+        }),
       });
-      throw new Error(json.error_description ?? "Google token refresh failed");
+      const json = (await res.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        error?: string;
+        error_description?: string;
+      };
+      return { res, json };
+    };
+
+    let attempt = await refreshOnce();
+    if (!attempt.res.ok && attempt.res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 400));
+      attempt = await refreshOnce();
+    }
+
+    const { res, json } = attempt;
+    if (!res.ok || !json.access_token) {
+      const isRevoked =
+        json.error === "invalid_grant" || res.status === 400 || res.status === 401;
+      if (isRevoked) {
+        await prisma.sourceConnection.update({
+          where: { id: connectionId },
+          data: {
+            status: "NEEDS_RECONNECT",
+            errorMessage: json.error_description ?? json.error ?? "Token refresh failed",
+          },
+        });
+      }
+      throw new Error(json.error_description ?? json.error ?? "Google token refresh failed");
     }
 
     const updatedCreds = {
       accessToken: json.access_token,
-      refreshToken: creds.refreshToken,
+      refreshToken: json.refresh_token ?? creds.refreshToken,
       expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
     };
     await prisma.sourceConnection.update({
@@ -147,6 +169,7 @@ export async function getFreshGoogleAccessToken(connectionId: string): Promise<s
         encryptedCredentials: encryptSecret(JSON.stringify(updatedCreds)),
         status: "CONNECTED",
         errorMessage: null,
+        lastSuccessAt: new Date(),
       },
     });
     return json.access_token;

@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { assertPermission, buildAuthContextForUserId, getCurrentUser } from "@/lib/auth/rbac";
 import { createUserSession, getSessionUserId } from "@/lib/auth/session";
-import { encryptSecret } from "@/lib/crypto";
+import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { recordAuditEvent } from "@/lib/audit";
 import {
   exchangeGoogleCode,
@@ -89,14 +89,6 @@ export async function GET(request: Request) {
       assertPermission(activeUser, "manage_sources");
     }
 
-    const encryptedCredentials = encryptSecret(
-      JSON.stringify({
-        accessToken: exchanged.accessToken,
-        refreshToken: exchanged.refreshToken,
-        expiresAt: Date.now() + exchanged.expiresIn * 1000,
-      })
-    );
-
     const existingConn = await prisma.sourceConnection.findFirst({
       where: {
         orgId: activeUser.orgId,
@@ -104,6 +96,27 @@ export async function GET(request: Request) {
         accountEmail: exchanged.email,
       },
     });
+
+    // Preserve any existing refreshToken if Google did not issue a new one on re-consent
+    let preservedRefreshToken: string | null = exchanged.refreshToken;
+    if (!preservedRefreshToken && existingConn?.encryptedCredentials) {
+      try {
+        const prevCreds = JSON.parse(decryptSecret(existingConn.encryptedCredentials)) as {
+          refreshToken?: string | null;
+        };
+        if (prevCreds.refreshToken) preservedRefreshToken = prevCreds.refreshToken;
+      } catch {
+        // ignore malformed prior credentials
+      }
+    }
+
+    const encryptedCredentials = encryptSecret(
+      JSON.stringify({
+        accessToken: exchanged.accessToken,
+        refreshToken: preservedRefreshToken,
+        expiresAt: Date.now() + exchanged.expiresIn * 1000,
+      })
+    );
 
     if (existingConn) {
       await prisma.sourceConnection.update({

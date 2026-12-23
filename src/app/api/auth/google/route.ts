@@ -38,5 +38,6 @@ export async function GET(request: Request) {
     path: "/",
   });
 
-  return NextResponse.redirect(buildGoogleAuthUrl(state, redirectUri));
+  const loginHint = searchParams.get("login_hint") ?? undefined;
+  return NextResponse.redirect(buildGoogleAuthUrl(state, redirectUri, loginHint));
 }

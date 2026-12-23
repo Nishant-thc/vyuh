@@ -54,8 +54,27 @@ export function ConnectAccountsStrip({
 
   const cfTemplateUrl = buildCloudflareReadOnlyTemplateUrl();
 
+  const needsReconnectAccounts = googleAccounts.filter((a) => a.status !== "CONNECTED");
+
   return (
     <div className="space-y-3">
+      {needsReconnectAccounts.length > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Google Reconnect Needed:</strong>{" "}
+            {needsReconnectAccounts.map((a) => a.email).join(", ")} token expired or was revoked.
+            Sign in again to restore live syncs &amp; MCP access.
+          </div>
+          {googleConfigured && (
+            <a
+              href={`/api/auth/google?mode=connect&login_hint=${encodeURIComponent(needsReconnectAccounts[0].email)}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800"
+            >
+              Sign in again ({needsReconnectAccounts[0].email})
+            </a>
+          )}
+        </div>
+      )}
       {banner && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -88,26 +107,54 @@ export function ConnectAccountsStrip({
               </p>
             ) : (
               <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
-                {googleAccounts.map((acc) => (
-                  <details
-                    key={acc.id}
-                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[11px]"
-                  >
-                    <summary className="flex items-center justify-between gap-2 cursor-pointer select-none">
-                      <span className="font-medium text-slate-800 truncate">{acc.email}</span>
-                      <span className="text-[10px] text-slate-500 shrink-0">
-                        {acc.gscCount} GSC · {acc.ga4Count} GA4
-                      </span>
-                    </summary>
-                    <div className="mt-1.5 pt-1.5 border-t border-slate-200 space-y-1 max-h-28 overflow-y-auto text-[10px] font-mono text-slate-600">
-                      {acc.gscProperties.map((p, i) => (
-                        <div key={`${p}-${i}`} className="truncate" title={p}>
-                          {p}
+                {googleAccounts.map((acc) => {
+                  const needsReauth = acc.status !== "CONNECTED";
+                  return (
+                    <details
+                      key={acc.id}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                        needsReauth
+                          ? "border-amber-300 bg-amber-50/70"
+                          : "border-slate-200 bg-slate-50/70"
+                      }`}
+                    >
+                      <summary className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                        <span className="font-medium text-slate-800 truncate">{acc.email}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {needsReauth ? (
+                            <span className="rounded-full bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-amber-900">
+                              Needs Sign-in
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">
+                              {acc.gscCount} GSC · {acc.ga4Count} GA4
+                            </span>
+                          )}
+                          {googleConfigured && (
+                            <a
+                              href={`/api/auth/google?mode=connect&login_hint=${encodeURIComponent(acc.email)}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                needsReauth
+                                  ? "bg-amber-900 text-white hover:bg-amber-800"
+                                  : "bg-white border border-slate-200 text-slate-700 hover:border-slate-400"
+                              }`}
+                            >
+                              Sign in again
+                            </a>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  </details>
-                ))}
+                      </summary>
+                      <div className="mt-1.5 pt-1.5 border-t border-slate-200 space-y-1 max-h-28 overflow-y-auto text-[10px] font-mono text-slate-600">
+                        {acc.gscProperties.map((p, i) => (
+                          <div key={`${p}-${i}`} className="truncate" title={p}>
+                            {p}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  );
+                })}
               </div>
             )}
           </div>
