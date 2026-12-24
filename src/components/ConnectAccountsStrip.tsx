@@ -54,7 +54,9 @@ export function ConnectAccountsStrip({
 
   const cfTemplateUrl = buildCloudflareReadOnlyTemplateUrl();
 
-  const needsReconnectAccounts = googleAccounts.filter((a) => a.status !== "CONNECTED");
+  const needsReconnectAccounts = googleAccounts.filter(
+    (a) => a.needsReauth ?? a.status !== "CONNECTED"
+  );
 
   return (
     <div className="space-y-3">
@@ -108,7 +110,7 @@ export function ConnectAccountsStrip({
             ) : (
               <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
                 {googleAccounts.map((acc) => {
-                  const needsReauth = acc.status !== "CONNECTED";
+                  const needsReauth = acc.needsReauth ?? acc.status !== "CONNECTED";
                   return (
                     <details
                       key={acc.id}
@@ -130,18 +132,19 @@ export function ConnectAccountsStrip({
                               {acc.gscCount} GSC · {acc.ga4Count} GA4
                             </span>
                           )}
-                          {googleConfigured && (
+                          {googleConfigured && needsReauth && (
                             <a
                               href={`/api/auth/google?mode=connect&login_hint=${encodeURIComponent(acc.email)}`}
                               onClick={(e) => e.stopPropagation()}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                needsReauth
-                                  ? "bg-amber-900 text-white hover:bg-amber-800"
-                                  : "bg-white border border-slate-200 text-slate-700 hover:border-slate-400"
-                              }`}
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-900 text-white hover:bg-amber-800"
                             >
                               Sign in again
                             </a>
+                          )}
+                          {!needsReauth && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                              Healthy
+                            </span>
                           )}
                         </div>
                       </summary>

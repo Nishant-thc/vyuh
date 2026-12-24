@@ -458,6 +458,52 @@ export async function buildReportTimeline(
         : null;
   }
 
+  // Presentation-ready period buckets (labelled, with completeness metadata) for the WoW / MoM matrix
+  const fmtShort = (d: string) =>
+    new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  const sumBucket = (slice: TimelinePoint[]) => {
+    const clicks = slice.reduce((s, p) => s + p.gscClicks, 0);
+    const impr = slice.reduce((s, p) => s + p.gscImpressions, 0);
+    const posWeighted = slice.reduce((s, p) => s + p.gscPosition * p.gscImpressions, 0);
+    return {
+      gscClicks: clicks,
+      gscImpressions: impr,
+      gscCtr: impr > 0 ? Number(((clicks / impr) * 100).toFixed(2)) : 0,
+      gscPosition: impr > 0 ? Number((posWeighted / impr).toFixed(1)) : 0,
+      ga4Sessions: slice.reduce((s, p) => s + p.ga4Sessions, 0),
+      ga4KeyEvents: slice.reduce((s, p) => s + p.ga4KeyEvents, 0),
+      bingClicks: slice.reduce((s, p) => s + p.bingClicks, 0),
+      bingImpressions: slice.reduce((s, p) => s + p.bingImpressions, 0),
+    };
+  };
+  const weekBuckets = weeklySeries.map((w, i) => {
+    const slice = series.filter((p) => p.date >= w.start && p.date <= w.end);
+    return {
+      key: `${w.start}`,
+      label: `Wk ${i + 1}`,
+      range: `${fmtShort(w.start)} – ${fmtShort(w.end)}`,
+      days: slice.length,
+      expectedDays: 7,
+      ...sumBucket(slice),
+    };
+  });
+  const monthBuckets = Array.from(monthMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, slice]) => {
+      const [y, mo] = month.split("-").map(Number);
+      const dim = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+      return {
+        key: month,
+        label: new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" }),
+        range: `${fmtShort(slice[0].date)} – ${fmtShort(slice[slice.length - 1].date)}`,
+        days: slice.length,
+        expectedDays: dim,
+        ...sumBucket(slice),
+      };
+    });
+  const ga4HasData = series.some((p) => p.ga4Sessions > 0);
+  const bingHasData = series.some((p) => p.bingClicks > 0 || p.bingImpressions > 0);
+
   // Compute modular Card Data (Branded, Intent Split, Conversions, User Flow, Tracked Queries/Pages, AI)
   const [qFacts, pFacts, qClasses, ga4LpCh, aiChFacts, cfBotAgg, bingAiAgg, siloRow] = await Promise.all([
     prisma.gscQueryFact.findMany({
@@ -831,6 +877,10 @@ export async function buildReportTimeline(
     series,
     weeklySeries,
     monthlySeries,
+    weekBuckets,
+    monthBuckets,
+    ga4HasData,
+    bingHasData,
     cardData,
     evaluatedCustomCards,
     events,

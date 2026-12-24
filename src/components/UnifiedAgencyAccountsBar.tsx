@@ -9,6 +9,7 @@ export interface ConnectedAccountCard {
   gscCount: number;
   ga4Count: number;
   status: string;
+  needsReauth?: boolean;
   gscProperties: string[];
   ga4Properties: string[];
 }

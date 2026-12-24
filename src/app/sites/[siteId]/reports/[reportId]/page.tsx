@@ -70,6 +70,10 @@ export default async function ReportDetailPage({
         series={timeline.series}
         weeklySeries={timeline.weeklySeries}
         monthlySeries={timeline.monthlySeries}
+        weekBuckets={timeline.weekBuckets}
+        monthBuckets={timeline.monthBuckets}
+        ga4HasData={timeline.ga4HasData}
+        bingHasData={timeline.bingHasData}
         cardData={timeline.cardData}
         evaluatedCustomCards={timeline.evaluatedCustomCards}
         events={timeline.events}

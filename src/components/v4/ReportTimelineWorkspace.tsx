@@ -25,6 +25,11 @@ import type {
   EventImpactVerdict,
   EvaluatedCustomCard,
 } from "@/lib/semantic/report-timeline";
+import {
+  ReportPeriodMatrix,
+  buildMatrixTsv,
+  type PeriodBucket,
+} from "@/components/v4/ReportPeriodMatrix";
 import { formatCompact } from "@/components/v4/format";
 
 type MetricKey =
@@ -153,6 +158,10 @@ export function ReportTimelineWorkspace({
   series,
   weeklySeries = [],
   monthlySeries = [],
+  weekBuckets = [],
+  monthBuckets = [],
+  ga4HasData = true,
+  bingHasData = false,
   cardData,
   evaluatedCustomCards = [],
   events,
@@ -182,6 +191,10 @@ export function ReportTimelineWorkspace({
   series: TimelinePoint[];
   weeklySeries?: WeeklyBucketRow[];
   monthlySeries?: MonthlyBucketRow[];
+  weekBuckets?: PeriodBucket[];
+  monthBuckets?: PeriodBucket[];
+  ga4HasData?: boolean;
+  bingHasData?: boolean;
   cardData?: ReportCardData;
   evaluatedCustomCards?: EvaluatedCustomCard[];
   events: PlottedReportEvent[];
@@ -418,37 +431,11 @@ export function ReportTimelineWorkspace({
 
   async function handleCopySheetTsv() {
     let lines: string[] = [];
-    const wowMetricDefs: Array<{ label: string; get: (w: WeeklyBucketRow) => string | number }> = [
-      { label: "GSC Clicks", get: (w) => w.gscClicks },
-      { label: "GSC Impressions", get: (w) => w.gscImpressions },
-      { label: "GSC CTR %", get: (w) => `${w.gscCtr}%` },
-      { label: "GSC Avg Position", get: (w) => w.gscPosition },
-      { label: "GA4 Sessions", get: (w) => w.ga4Sessions },
-      { label: "GA4 Key Events", get: (w) => w.ga4KeyEvents },
-      { label: "Bing Clicks", get: (w) => w.bingClicks },
-      { label: "Bing Impressions", get: (w) => w.bingImpressions },
-    ];
-    const momMetricDefs: Array<{ label: string; get: (m: MonthlyBucketRow) => string | number }> = [
-      { label: "GSC Clicks", get: (m) => m.gscClicks },
-      { label: "GSC Impressions", get: (m) => m.gscImpressions },
-      { label: "GSC CTR %", get: (m) => `${m.gscCtr}%` },
-      { label: "GSC Avg Position", get: (m) => m.gscPosition },
-      { label: "GA4 Sessions", get: (m) => m.ga4Sessions },
-      { label: "GA4 Key Events", get: (m) => m.ga4KeyEvents },
-      { label: "Bing Clicks", get: (m) => m.bingClicks },
-      { label: "Bing Impressions", get: (m) => m.bingImpressions },
-    ];
-
-    if (reportViewMode === "wow") {
-      lines = [
-        ["Metric", ...weeklySeries.map((w) => w.weekLabel)].join("\t"),
-        ...wowMetricDefs.map((m) => [m.label, ...weeklySeries.map((w) => m.get(w))].join("\t")),
-      ];
-    } else if (reportViewMode === "mom") {
-      lines = [
-        ["Metric", ...monthlySeries.map((m) => m.month)].join("\t"),
-        ...momMetricDefs.map((md) => [md.label, ...monthlySeries.map((m) => md.get(m))].join("\t")),
-      ];
+    if (reportViewMode === "wow" || reportViewMode === "mom") {
+      lines = buildMatrixTsv(reportViewMode === "wow" ? weekBuckets : monthBuckets, {
+        ga4: ga4HasData,
+        bing: bingHasData,
+      }).split("\n");
     } else if (reportViewMode === "keywords") {
       lines = [
         ["Query", "Intent", "Branded", "Clicks", "Impressions", "CTR %", "Avg Pos"].join("\t"),
@@ -1301,113 +1288,14 @@ export function ReportTimelineWorkspace({
           </div>
 
           <div className="overflow-x-auto">
-            {reportViewMode === "wow" && (() => {
-              const wowRows: Array<{ label: string; values: Array<string | number>; deltaPct?: number | null }> = [
-                {
-                  label: "GSC Clicks",
-                  values: weeklySeries.map((w) => formatCompact(w.gscClicks)),
-                  deltaPct: weeklySeries[weeklySeries.length - 1]?.clicksDeltaPct ?? null,
-                },
-                {
-                  label: "GSC Impressions",
-                  values: weeklySeries.map((w) => formatCompact(w.gscImpressions)),
-                  deltaPct: weeklySeries[weeklySeries.length - 1]?.impressionsDeltaPct ?? null,
-                },
-                { label: "GSC CTR %", values: weeklySeries.map((w) => `${w.gscCtr}%`) },
-                { label: "GSC Avg Position", values: weeklySeries.map((w) => w.gscPosition || "—") },
-                {
-                  label: "GA4 Sessions",
-                  values: weeklySeries.map((w) => formatCompact(w.ga4Sessions)),
-                  deltaPct: weeklySeries[weeklySeries.length - 1]?.sessionsDeltaPct ?? null,
-                },
-                { label: "GA4 Key Events", values: weeklySeries.map((w) => formatCompact(w.ga4KeyEvents)) },
-                { label: "Bing Clicks", values: weeklySeries.map((w) => formatCompact(w.bingClicks)) },
-                { label: "Bing Impressions", values: weeklySeries.map((w) => formatCompact(w.bingImpressions)) },
-              ];
-              return (
-                <table className="w-full text-[12px]">
-                  <thead>
-                    <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
-                      <th className="pb-2 pr-4 sticky left-0 bg-white">Metric (Col A)</th>
-                      {weeklySeries.map((w) => (
-                        <th key={w.weekLabel} className="pb-2 px-2.5 text-right whitespace-nowrap">
-                          {w.weekLabel}
-                        </th>
-                      ))}
-                      <th className="pb-2 pl-2.5 text-right">Latest WoW</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F4F1EA]">
-                    {wowRows.map((row) => (
-                      <tr key={row.label} className="hover:bg-[#FAF8F4]">
-                        <td className="py-2 pr-4 font-medium text-[#141413] sticky left-0 bg-white">{row.label}</td>
-                        {row.values.map((val, i) => (
-                          <td key={i} className="py-2 px-2.5 text-right tabular-nums text-[#141413]">{val}</td>
-                        ))}
-                        <td className="py-2 pl-2.5 text-right tabular-nums">
-                          {row.deltaPct !== undefined && row.deltaPct !== null ? (
-                            <span className={row.deltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                              {row.deltaPct >= 0 ? "+" : ""}{row.deltaPct}%
-                            </span>
-                          ) : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              );
-            })()}
-
-            {reportViewMode === "mom" && (() => {
-              const momRows: Array<{ label: string; values: Array<string | number>; deltaPct?: number | null }> = [
-                {
-                  label: "GSC Clicks",
-                  values: monthlySeries.map((m) => formatCompact(m.gscClicks)),
-                  deltaPct: monthlySeries[monthlySeries.length - 1]?.clicksDeltaPct ?? null,
-                },
-                { label: "GSC Impressions", values: monthlySeries.map((m) => formatCompact(m.gscImpressions)) },
-                { label: "GSC CTR %", values: monthlySeries.map((m) => `${m.gscCtr}%`) },
-                { label: "GSC Avg Position", values: monthlySeries.map((m) => m.gscPosition || "—") },
-                {
-                  label: "GA4 Sessions",
-                  values: monthlySeries.map((m) => formatCompact(m.ga4Sessions)),
-                  deltaPct: monthlySeries[monthlySeries.length - 1]?.sessionsDeltaPct ?? null,
-                },
-                { label: "GA4 Key Events", values: monthlySeries.map((m) => formatCompact(m.ga4KeyEvents)) },
-                { label: "Bing Clicks", values: monthlySeries.map((m) => formatCompact(m.bingClicks)) },
-                { label: "Bing Impressions", values: monthlySeries.map((m) => formatCompact(m.bingImpressions)) },
-              ];
-              return (
-                <table className="w-full text-[12px]">
-                  <thead>
-                    <tr className="border-b border-[#EFECE4] text-left font-mono-label text-[10px] uppercase text-[#6B6A64]">
-                      <th className="pb-2 pr-4 sticky left-0 bg-white">Metric (Col A)</th>
-                      {monthlySeries.map((m) => (
-                        <th key={m.month} className="pb-2 px-2.5 text-right whitespace-nowrap">{m.month}</th>
-                      ))}
-                      <th className="pb-2 pl-2.5 text-right">Latest MoM</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F4F1EA]">
-                    {momRows.map((row) => (
-                      <tr key={row.label} className="hover:bg-[#FAF8F4]">
-                        <td className="py-2 pr-4 font-medium text-[#141413] sticky left-0 bg-white">{row.label}</td>
-                        {row.values.map((val, i) => (
-                          <td key={i} className="py-2 px-2.5 text-right tabular-nums text-[#141413]">{val}</td>
-                        ))}
-                        <td className="py-2 pl-2.5 text-right tabular-nums">
-                          {row.deltaPct !== undefined && row.deltaPct !== null ? (
-                            <span className={row.deltaPct >= 0 ? "text-[#1E7A4C]" : "text-[#B33622]"}>
-                              {row.deltaPct >= 0 ? "+" : ""}{row.deltaPct}%
-                            </span>
-                          ) : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              );
-            })()}
+            {(reportViewMode === "wow" || reportViewMode === "mom") && (
+              <ReportPeriodMatrix
+                buckets={reportViewMode === "wow" ? weekBuckets : monthBuckets}
+                mode={reportViewMode === "wow" ? "week" : "month"}
+                ga4Connected={ga4HasData}
+                bingConnected={bingHasData}
+              />
+            )}
 
             {(reportViewMode === "blogs_keywords" || reportViewMode === "pages") && (
               <table className="w-full text-[12px]">

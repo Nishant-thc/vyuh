@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
+import { decryptSecret } from "@/lib/crypto";
 import { isGoogleOAuthConfigured } from "@/lib/connectors/google";
 import type {
   DiscoveredGa4Property,
@@ -81,6 +82,15 @@ export default async function ConnectSourcesPage({
           gscCount: meta.gscSites?.length ?? 0,
           ga4Count: meta.ga4Properties?.length ?? 0,
           status: c.status,
+          needsReauth: (() => {
+            if (c.status !== "CONNECTED") return true;
+            try {
+              const creds = JSON.parse(decryptSecret(c.encryptedCredentials ?? "")) as { refreshToken?: string | null };
+              return !creds.refreshToken;
+            } catch {
+              return true;
+            }
+          })(),
           gscProperties: (meta.gscSites ?? []).map((s) => s.siteUrl),
           ga4Properties: (meta.ga4Properties ?? []).map(
             (p) =>
