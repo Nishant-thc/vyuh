@@ -345,12 +345,7 @@ export function V4CustomReports({
       {/* Header with single Create custom report button on the right */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
-            REPORTS · LIVE SPREADSHEET SCORECARDS
-          </div>
-          <h1 className="font-serif-display text-[34px] leading-tight text-[#141413]">
-            Reports
-          </h1>
+          <h2 className="font-serif-display text-[24px] leading-tight text-[#141413]">Spreadsheet scorecards</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button

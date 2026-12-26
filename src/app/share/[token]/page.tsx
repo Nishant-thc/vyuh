@@ -7,8 +7,9 @@ import {
   getStrikingDistanceReport,
   getTechnicalSeoSummary,
 } from "@/lib/semantic/queries";
-import { buildReportTimeline } from "@/lib/semantic/report-timeline";
-import { ReportTimelineWorkspace } from "@/components/v4/ReportTimelineWorkspace";
+import { buildProjectReport } from "@/lib/semantic/project-report";
+import { buildReportTimeline, toGscScope } from "@/lib/semantic/report-timeline";
+import { ReportWorkspace } from "@/components/report/ReportWorkspace";
 import { PrintButton } from "@/components/PrintButton";
 import {
   formatDeltaPercent,
@@ -99,30 +100,32 @@ export default async function ClientPortalSharePage({
     link.report.reportType === "PAGE_COHORT";
 
   if (isCustomReport && !link.report.deletedAt) {
-    const timeline = await buildReportTimeline(link.report.id, { days: 60 });
+    const timeline = await buildReportTimeline(link.report.id, { days: 125 });
+    const { scope } = timeline.report;
+    const project = await buildProjectReport({
+      siteId: link.report.siteId,
+      reportId: link.report.id,
+      scope: toGscScope(scope),
+      activeCards: scope.cards,
+      projectStart: scope.projectStart,
+      audience: "client",
+      showImpactToClient: scope.showImpactToClient,
+    });
     return (
-      <div className="max-w-6xl mx-auto space-y-4 py-6 px-4 pb-12">
-        <div className="flex items-center justify-between text-[11px] font-mono-label text-[#6B6A64]">
-          <span>VYUH CLIENT REPORT · {link.report.client.name}</span>
-          <span>Live Auto-Updating View · Read-Only</span>
-        </div>
-        <ReportTimelineWorkspace
+      <div className="mx-auto max-w-6xl px-4 pb-12 pt-6">
+        <ReportWorkspace
           report={timeline.report}
-          series={timeline.series}
-          weeklySeries={timeline.weeklySeries}
-          monthlySeries={timeline.monthlySeries}
+          project={project}
+          customCards={timeline.evaluatedCustomCards}
           weekBuckets={timeline.weekBuckets}
           monthBuckets={timeline.monthBuckets}
           ga4HasData={timeline.ga4HasData}
           bingHasData={timeline.bingHasData}
-          cardData={timeline.cardData}
-          evaluatedCustomCards={timeline.evaluatedCustomCards}
-          events={timeline.events}
-          evaluations={[]}
-          overallVerdict="NEUTRAL"
-          initialTab="cards"
-          isClientShare={true}
+          trackedPages={timeline.cardData.trackedPages}
+          ads={null}
+          isClientShare
         />
+        <p className="mt-6 text-[12px] text-[#6B6A64]">Prepared by O Positive. Updates by itself as new data arrives.</p>
       </div>
     );
   }

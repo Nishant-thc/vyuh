@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
+import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 import { buildReportTimeline, evaluateReportEvents } from "@/lib/semantic/report-timeline";
 
 export async function GET(
@@ -30,6 +30,9 @@ export async function GET(
 
     return NextResponse.json({ timeline, insights });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to load report";
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -105,6 +108,9 @@ export async function PATCH(
     });
     return NextResponse.json({ ok: true, report: updated });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to update report";
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -131,6 +137,9 @@ export async function DELETE(
     });
     return NextResponse.json({ ok: true, deletedId: existing.id });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to delete report";
     return NextResponse.json({ error: message }, { status: 500 });
   }

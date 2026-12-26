@@ -27,6 +27,8 @@ export interface ClientTopBarProps {
   periodLine?: string;
   lateSyncSources?: Array<{ label: string; lastSync: string | null }>;
   authorizedClients?: Array<{ siteId: string; clientName: string; hostname: string }>;
+  /** Off on pages that set their own dates, so two different periods never show at once. */
+  showPeriod?: boolean;
 }
 
 export function ClientTopBar({
@@ -43,6 +45,7 @@ export function ClientTopBar({
   periodLine,
   lateSyncSources = [],
   authorizedClients = [],
+  showPeriod = true,
 }: ClientTopBarProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -60,6 +63,7 @@ export function ClientTopBar({
     { href: `/sites/${siteId}/crawlers${tabQuery}`, label: "Crawlers" },
     { href: `/sites/${siteId}/ai${tabQuery}`, label: "AI" },
     { href: `/sites/${siteId}/keywords${tabQuery}`, label: "Keywords & Prompts" },
+    { href: `/sites/${siteId}/timeline${tabQuery}`, label: "Timeline" },
     { href: `/sites/${siteId}/insights${tabQuery}`, label: "Insights" },
     { href: `/sites/${siteId}/reports${tabQuery}`, label: "Reports" },
     { href: `/sites/${siteId}/settings${tabQuery}`, label: "Settings" },
@@ -92,12 +96,8 @@ export function ClientTopBar({
             {clientName.slice(0, 1).toUpperCase()}
           </div>
           <div>
-            <div className="flex flex-wrap items-center gap-2 font-mono-label text-[11px] uppercase tracking-[0.08em] text-[#6B6A64]">
-              <span>
-                CLIENTS / {industry ? `${industry} · ` : ""}
-                {market ? `${market} · ` : ""}
-                {hostname}
-              </span>
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#6B6A64]">
+              <span>{[hostname, industry, market].filter(Boolean).join(", ")}</span>
               {gscProperty && (() => {
                 const propInfo = formatGscPropertyInfo(gscProperty);
                 return (
@@ -139,8 +139,8 @@ export function ClientTopBar({
                 </select>
               )}
             </div>
-            {periodLine && (
-              <div className="mt-1 font-mono-label text-[11px] text-[#5C5B55]">
+            {showPeriod && periodLine && (
+              <div className="mt-1 text-[12px] text-[#5C5B55]">
                 {periodLine}
               </div>
             )}
@@ -172,6 +172,8 @@ export function ClientTopBar({
             </Link>
           ))}
 
+          {showPeriod && (
+            <>
           <select
             aria-label="Date range"
             value={String(currentDays)}
@@ -194,9 +196,11 @@ export function ClientTopBar({
             <option value="prev">Previous period</option>
             <option value="yoy">Last year</option>
           </select>
+            </>
+          )}
 
           <div
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#E7E3DA] text-[11px] font-mono-label text-[#5C5B55]"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#E7E3DA] text-[12px] text-[#5C5B55]"
             title={healthSummary}
           >
             <span className={`h-2 w-2 rounded-full ${healthColor}`} />
@@ -218,15 +222,14 @@ export function ClientTopBar({
         </div>
       </div>
 
-      {/* Horizontal 10-tab navigation with #D97757 terracotta underline */}
-      <nav className="mt-3.5 border-b border-[#E7E3DA] flex items-center gap-5 overflow-x-auto">
+      {/* Horizontal tab navigation with #D97757 terracotta underline */}
+      <nav aria-label="Client sections" className="mt-3.5 border-b border-[#E7E3DA] flex items-center gap-5 overflow-x-auto">
         {tabs.map((tab) => {
           const active = isTabActive(tab.href, tab.exact);
-          const hrefWithDays = `${tab.href}${currentDays !== 28 ? `?days=${currentDays}` : ""}`;
           return (
             <Link
               key={tab.href}
-              href={hrefWithDays}
+              href={tab.href}
               className={`pb-2.5 text-[14px] whitespace-nowrap border-b-2 transition-colors ${
                 active
                   ? "border-[#D97757] text-[#141413] font-semibold"

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
-import { getFreshGoogleAccessToken } from "@/lib/connectors/google";
+import { withGoogleFailover } from "@/lib/connectors/credential-resolver";
 
 const ALLOWED_GA4_DIMS = new Set([
   "sessionDefaultChannelGroup",
@@ -56,20 +56,6 @@ export async function POST(request: Request) {
       });
     }
 
-    const conn = await prisma.sourceConnection.findFirst({
-      where: { orgId: site.client.orgId, provider: "GOOGLE", status: "CONNECTED" },
-      orderBy: { updatedAt: "desc" },
-    });
-
-    if (!conn) {
-      return NextResponse.json({
-        live: false,
-        reason: "No connected Google account found.",
-        rows: [],
-      });
-    }
-
-    const accessToken = await getFreshGoogleAccessToken(conn.id);
     const prop = site.ga4Property.startsWith("properties/")
       ? site.ga4Property
       : `properties/${site.ga4Property}`;
@@ -79,45 +65,48 @@ export async function POST(request: Request) {
       dimensions.push({ name: secondaryDim });
     }
 
-    const res = await fetch(
-      `https://analyticsdata.googleapis.com/v1beta/${prop}:runReport`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          dateRanges: [{ startDate: `${days}daysAgo`, endDate: "yesterday" }],
-          dimensions,
-          metrics: [
-            { name: "sessions" },
-            { name: "activeUsers" },
-            { name: "engagementRate" },
-            { name: "averageSessionDuration" },
-            { name: "keyEvents" },
-            { name: "totalRevenue" },
-          ],
-          orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
-          limit: 500,
-        }),
+    const { result: json } = await withGoogleFailover(
+      site.client.orgId,
+      { ga4Property: site.ga4Property },
+      async ({ accessToken }) => {
+        const res = await fetch(
+          `https://analyticsdata.googleapis.com/v1beta/${prop}:runReport`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              dateRanges: [{ startDate: `${days}daysAgo`, endDate: "yesterday" }],
+              dimensions,
+              metrics: [
+                { name: "sessions" },
+                { name: "activeUsers" },
+                { name: "engagementRate" },
+                { name: "averageSessionDuration" },
+                { name: "keyEvents" },
+                { name: "totalRevenue" },
+              ],
+              orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
+              limit: 500,
+            }),
+          }
+        );
+
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(`GA4 API error (${res.status}): ${txt.slice(0, 180)}`);
+        }
+
+        return (await res.json()) as {
+          rows?: Array<{
+            dimensionValues: Array<{ value: string }>;
+            metricValues: Array<{ value: string }>;
+          }>;
+        };
       }
     );
-
-    if (!res.ok) {
-      const txt = await res.text();
-      return NextResponse.json(
-        { error: `GA4 API error (${res.status}): ${txt.slice(0, 180)}` },
-        { status: 502 }
-      );
-    }
-
-    const json = (await res.json()) as {
-      rows?: Array<{
-        dimensionValues: Array<{ value: string }>;
-        metricValues: Array<{ value: string }>;
-      }>;
-    };
 
     const rows = (json.rows ?? []).map((r, idx) => {
       const primary = r.dimensionValues[0]?.value || "(not set)";

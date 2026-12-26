@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
-import { decryptSecret } from "@/lib/crypto";
+import { withBingFailover } from "@/lib/connectors/credential-resolver";
 
 export type BingExploreTab = "queries" | "pages" | "backlinks" | "issues";
 
@@ -30,34 +30,6 @@ export async function POST(request: Request) {
       select: { bingProperty: true, hostname: true },
     });
 
-    const bingConn = await prisma.sourceConnection.findFirst({
-      where: { orgId: user.orgId, provider: "BING", status: "CONNECTED" },
-      orderBy: { updatedAt: "desc" },
-    });
-
-    let storedApiKey: string | null = null;
-    if (bingConn?.encryptedCredentials) {
-      try {
-        const parsed = JSON.parse(decryptSecret(bingConn.encryptedCredentials)) as {
-          apiKey?: string;
-          accessToken?: string;
-        };
-        storedApiKey = parsed.apiKey ?? parsed.accessToken ?? null;
-      } catch {
-        storedApiKey = null;
-      }
-    }
-
-    const apiKey = storedApiKey || process.env.BING_API_KEY || null;
-
-    if (!apiKey) {
-      return NextResponse.json({
-        live: false,
-        reason: "Connect Bing Webmaster Tools in Connect Sources to load live Bing queries, pages, and backlinks.",
-        rows: [],
-      });
-    }
-
     const cleanHost = site.hostname.replace(/^www\./, "").toLowerCase();
     let bingSiteUrl = `https://${site.hostname}/`;
     if (site.bingProperty) {
@@ -69,19 +41,25 @@ export async function POST(request: Request) {
       }
     }
     const base = "https://ssl.bing.com/webmaster/api.svc/json";
-    const qs = `siteUrl=${encodeURIComponent(bingSiteUrl)}&apikey=${encodeURIComponent(apiKey.trim())}`;
+    const fetchBingEndpoint = async (endpoint: string, extraParams = "") => {
+      const { result } = await withBingFailover(user.orgId, bingSiteUrl, async ({ apiKey, accessToken }) => {
+        const authQs = apiKey
+          ? `siteUrl=${encodeURIComponent(bingSiteUrl)}&apikey=${encodeURIComponent(apiKey.trim())}`
+          : `siteUrl=${encodeURIComponent(bingSiteUrl)}`;
+        const res = await fetch(`${base}/${endpoint}?${authQs}${extraParams}`, {
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+        });
+        if (!res.ok) {
+          throw new Error(`Bing ${endpoint} returned HTTP ${res.status}`);
+        }
+        return res.json();
+      });
+      return result;
+    };
 
     if (tab === "queries" || tab === "pages") {
       const endpoint = tab === "queries" ? "GetQueryStats" : "GetPageStats";
-      const res = await fetch(`${base}/${endpoint}?${qs}`);
-      if (!res.ok) {
-        return NextResponse.json({
-          live: false,
-          reason: `Bing ${endpoint} returned HTTP ${res.status}`,
-          rows: [],
-        });
-      }
-      const json = (await res.json()) as {
+      const json = (await fetchBingEndpoint(endpoint)) as {
         d?: Array<{
           Query: string;
           Clicks: number;
@@ -122,15 +100,7 @@ export async function POST(request: Request) {
     }
 
     if (tab === "backlinks") {
-      const res = await fetch(`${base}/GetLinkCounts?${qs}&page=0`);
-      if (!res.ok) {
-        return NextResponse.json({
-          live: false,
-          reason: `Bing GetLinkCounts returned HTTP ${res.status}`,
-          rows: [],
-        });
-      }
-      const json = (await res.json()) as {
+      const json = (await fetchBingEndpoint("GetLinkCounts", "&page=0")) as {
         d?: { Links?: Array<{ Url: string; Count: number }> };
       };
       const rows = (json.d?.Links ?? []).map((l) => ({
@@ -142,15 +112,7 @@ export async function POST(request: Request) {
     }
 
     // Crawl issues
-    const res = await fetch(`${base}/GetCrawlIssues?${qs}`);
-    if (!res.ok) {
-      return NextResponse.json({
-        live: false,
-        reason: `Bing GetCrawlIssues returned HTTP ${res.status}`,
-        rows: [],
-      });
-    }
-    const json = (await res.json()) as {
+    const json = (await fetchBingEndpoint("GetCrawlIssues")) as {
       d?: Array<{
         Url: string;
         Issues: number;

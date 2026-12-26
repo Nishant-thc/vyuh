@@ -31,30 +31,27 @@ export function SidebarNav({
     {
       href: "/clients",
       label: "Clients",
-      num: "01",
       matchPaths: ["/", "/clients", "/sites"],
     },
-    { href: "/insights", label: "Insights", num: "02" },
+    { href: "/insights", label: "Insights" },
     {
       href: "/alerts",
       label: "Alerts",
-      num: "03",
       count: openAlertCount,
       dot: criticalAlertOpen ? "bg-[#D9442B]" : null,
     },
-    { href: "/reports", label: "Reports", num: "04" },
+    { href: "/reports", label: "Reports" },
   ];
 
   const setupItems = [
     {
       href: "/connect",
       label: "Sources",
-      num: "05",
       dot: needsReconnectCount > 0 ? "bg-[#C98A12]" : null,
     },
-    { href: "/admin", label: "Team", num: "06" },
-    { href: "/mcp-hub", label: "MCP", num: "07", count: pendingApprovals },
-    { href: "/data-checks", label: "Data checks", num: "08" },
+    { href: "/admin", label: "Team" },
+    { href: "/mcp-hub", label: "MCP", count: pendingApprovals },
+    { href: "/data-checks", label: "Data checks" },
   ];
 
   const isActive = (href: string, matchPaths?: string[]) => {
@@ -102,8 +99,8 @@ export function SidebarNav({
 
       {/* AGENCY */}
       <div className="px-3 py-2">
-        <div className="px-2.5 pb-1.5 font-mono-label text-[10px] uppercase tracking-[0.12em] text-[#A8A69E]">
-          AGENCY
+        <div className="px-2.5 pb-1.5 text-[12px] text-[#A8A69E]">
+          Agency
         </div>
         <nav className="space-y-0.5">
           {agencyItems.map((item) => {
@@ -112,16 +109,13 @@ export function SidebarNav({
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[14px] transition-colors ${
                   active
                     ? "bg-[#2C2B28] text-white font-medium"
                     : "text-[#D4D1C7] hover:text-white hover:bg-[#2C2B28]/60"
                 }`}
               >
                 <span className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono-label text-[10px] text-[#6B6A64] w-4 shrink-0">
-                    {item.num}
-                  </span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">
@@ -140,8 +134,8 @@ export function SidebarNav({
 
       {/* SETUP */}
       <div className="px-3 py-2 flex-1">
-        <div className="px-2.5 pb-1.5 font-mono-label text-[10px] uppercase tracking-[0.12em] text-[#A8A69E]">
-          SETUP
+        <div className="px-2.5 pb-1.5 text-[12px] text-[#A8A69E]">
+          Setup
         </div>
         <nav className="space-y-0.5">
           {setupItems.map((item) => {
@@ -150,16 +144,13 @@ export function SidebarNav({
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[14px] transition-colors ${
                   active
                     ? "bg-[#2C2B28] text-white font-medium"
                     : "text-[#D4D1C7] hover:text-white hover:bg-[#2C2B28]/60"
                 }`}
               >
                 <span className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono-label text-[10px] text-[#6B6A64] w-4 shrink-0">
-                    {item.num}
-                  </span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">

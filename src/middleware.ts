@@ -18,6 +18,13 @@ export function middleware(request: NextRequest) {
     return NextResponse.rewrite(new URL("/demo", request.url));
   }
 
+  // Client links get a clean page: no agency navigation, sign-in prompts or assistant.
+  if (pathname.startsWith("/share/")) {
+    const headers = new Headers(request.headers);
+    headers.set("x-vyuh-client-view", "1");
+    return NextResponse.next({ request: { headers } });
+  }
+
   // Allow Next internals, static files, and API routes (API routes enforce their own auth/RBAC)
   if (
     pathname.startsWith("/_next") ||

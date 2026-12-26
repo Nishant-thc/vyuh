@@ -1,8 +1,18 @@
 import crypto from "crypto";
 
 function getEncryptionKey(): Buffer {
-  const secret =
-    process.env.TOKEN_ENCRYPTION_KEY ?? "dev-local-only-replace-with-kms-in-production";
+  const secret = process.env.TOKEN_ENCRYPTION_KEY;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error(
+        "TOKEN_ENCRYPTION_KEY environment variable is required in production."
+      );
+    }
+    return crypto
+      .createHash("sha256")
+      .update("dev-local-only-replace-with-kms-in-production")
+      .digest();
+  }
   return crypto.createHash("sha256").update(secret).digest();
 }
 

@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/db";
 import { resolveSiteDateWindow } from "@/lib/semantic/queries";
-import { GOOGLE_SEARCH_UPDATES } from "@/lib/mcp/client-rules";
+import { getGscHistory, getGscRows, type GscScope } from "@/lib/connectors/gsc-history";
+import { googleUpdatesBetween } from "@/lib/semantic/google-updates";
+import { loadWork } from "@/lib/semantic/project-report";
+import { addDays, toWeeks, type ImpactResult, type ImpactVerdict } from "@/lib/semantic/impact-model";
 import { normalizeUrlPath } from "@/lib/semantic/unified-intelligence";
 
 export interface CustomReportCardSpec {
@@ -27,6 +30,7 @@ export interface CustomReportCardSpec {
 export interface EvaluatedCustomCard {
   spec: CustomReportCardSpec;
   totals: Record<string, number>;
+  /** GSC query and page rows also carry `prev`: the first metric over the 28 days before. */
   rows: Array<Record<string, string | number>>;
 }
 
@@ -38,6 +42,17 @@ export interface ReportScope {
   siloId?: string | null;
   cards?: string[];
   customCards?: CustomReportCardSpec[];
+  /** YYYY-MM-DD the engagement started. Falls back to the first recorded change. */
+  projectStart?: string | null;
+  /** Show impact results on the client link. Off until the team turns it on. */
+  showImpactToClient?: boolean;
+}
+
+/** Queries win over pages when a report has both, matching how the report has always been scoped. */
+export function toGscScope(scope: ReportScope): GscScope {
+  if (scope.queries.length > 0 || scope.queryRegex) return { kind: "queries", items: scope.queries, regex: scope.queryRegex };
+  if (scope.urls.length > 0 || scope.urlRegex) return { kind: "pages", items: scope.urls, regex: scope.urlRegex };
+  return { kind: "site" };
 }
 
 export interface TimelinePoint {
@@ -69,7 +84,7 @@ export interface PlottedReportEvent {
   afterSnapshotId: string | null;
 }
 
-export type EventImpactVerdict = "POSITIVE" | "NEGATIVE" | "MIXED" | "NEUTRAL" | "TOO_EARLY";
+export type EventImpactVerdict = ImpactVerdict | "MIXED";
 
 export interface EventImpactEvaluation {
   event: PlottedReportEvent;
@@ -79,16 +94,15 @@ export interface EventImpactEvaluation {
   postDaysAvailable: number;
   verdict: EventImpactVerdict;
   confidence: "HIGH" | "MEDIUM" | "LOW";
-  ga4HasKeyEvents: boolean;
   summary: string;
+  /** Full scoring detail: expected clicks, rest-of-site movement, usual wobble and caveats. */
+  impact: ImpactResult;
   confounders: string[];
   metrics: {
     gscClicks: { before: number; after: number; delta: number; deltaPct: number | null };
     gscImpressions: { before: number; after: number; delta: number; deltaPct: number | null };
     gscCtr: { before: number; after: number; delta: number };
     gscPosition: { before: number; after: number; delta: number };
-    ga4Sessions: { before: number; after: number; delta: number; deltaPct: number | null };
-    ga4KeyEvents: { before: number; after: number; delta: number; deltaPct: number | null };
   };
   topMovers: Array<{
     label: string;
@@ -104,12 +118,6 @@ export interface EventImpactEvaluation {
     metaAfter: string | null;
     wordDelta: number;
   } | null;
-}
-
-function addDaysStr(dateStr: string, delta: number): string {
-  const d = new Date(`${dateStr}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + delta);
-  return d.toISOString().slice(0, 10);
 }
 
 function safeJsonArray(raw: string | null | undefined): string[] {
@@ -175,6 +183,8 @@ export async function resolveReportScope(report: {
     siloId: groupId,
     cards,
     customCards,
+    projectStart: scopeObj.projectStart ?? null,
+    showImpactToClient: Boolean(scopeObj.showImpactToClient),
   };
 }
 
@@ -190,10 +200,14 @@ export async function buildReportTimeline(
 
   const days = options?.days ?? 60;
   const win = await resolveSiteDateWindow(report.siteId, days);
-  const startDate = options?.startDate ?? win.currentStart;
-  const endDate = options?.endDate ?? win.currentEnd;
-
   const scope = await resolveReportScope(report);
+  const gscScope = toGscScope(scope);
+  const history = await getGscHistory(report.siteId, gscScope);
+  const hasHistory = history.points.length > 0;
+  const endDate = options?.endDate ?? (hasHistory ? history.coverageEnd : win.currentEnd);
+  const wantedStart = options?.startDate ?? (hasHistory ? addDays(endDate, -(days - 1)) : win.currentStart);
+  // Start where data starts. Days before it are unknown, not zero.
+  const startDate = hasHistory && history.coverageStart > wantedStart ? history.coverageStart : wantedStart;
   const dateFilter = { gte: startDate, lte: endDate };
 
   const hasQueryScope = scope.queries.length > 0 || Boolean(scope.queryRegex);
@@ -236,50 +250,12 @@ export async function buildReportTimeline(
     return cur;
   };
 
-  if (hasQueryScope) {
-    const rows = await prisma.gscQueryFact.findMany({
-      where: {
-        siteId: report.siteId,
-        date: dateFilter,
-        ...(scope.queries.length > 0 && !queryRegex ? { query: { in: scope.queries } } : {}),
-      },
-    });
-    for (const r of rows) {
-      if (querySet.size > 0 && !querySet.has(r.query.toLowerCase()) && !(queryRegex && queryRegex.test(r.query))) {
-        continue;
-      }
-      if (queryRegex && !queryRegex.test(r.query) && !querySet.has(r.query.toLowerCase())) continue;
-      const d = ensureDay(r.date);
-      d.gscClicks += r.clicks;
-      d.gscImpr += r.impressions;
-      d.gscPosSum += r.positionSum;
-      if (r.isProvisional) d.isProvisional = true;
-    }
-  } else if (hasUrlScope) {
-    const rows = await prisma.gscPageFact.findMany({
-      where: { siteId: report.siteId, date: dateFilter },
-    });
-    for (const r of rows) {
-      const p = normalizeUrlPath(r.pageUrl);
-      const matches = urlPathSet.has(p) || (urlRegex ? urlRegex.test(r.pageUrl) : false);
-      if (!matches) continue;
-      const d = ensureDay(r.date);
-      d.gscClicks += r.clicks;
-      d.gscImpr += r.impressions;
-      d.gscPosSum += r.positionSum;
-      if (r.isProvisional) d.isProvisional = true;
-    }
-  } else {
-    const rows = await prisma.gscDailyTotal.findMany({
-      where: { siteId: report.siteId, date: dateFilter, searchType: "WEB" },
-    });
-    for (const r of rows) {
-      const d = ensureDay(r.date);
-      d.gscClicks += r.clicks;
-      d.gscImpr += r.impressions;
-      d.gscPosSum += r.positionSum;
-      if (r.isProvisional) d.isProvisional = true;
-    }
+  for (const r of history.points) {
+    if (r.date < startDate || r.date > endDate) continue;
+    const d = ensureDay(r.date);
+    d.gscClicks += r.clicks;
+    d.gscImpr += r.impressions;
+    d.gscPosSum += r.positionSum;
   }
 
   // GA4 & Bing
@@ -307,7 +283,9 @@ export async function buildReportTimeline(
     }),
   ]);
 
-  if (hasUrlScope) {
+  // Analytics and Bing totals can't be split by Google query. Showing whole-site visits beside
+  // clicks for two keywords is misleading, so they only appear when the scopes match.
+  if (gscScope.kind === "pages") {
     for (const r of ga4Rows as Array<{ date: string; pagePath: string; sessions: number; keyEvents: number }>) {
       const p = normalizeUrlPath(r.pagePath);
       if (!urlPathSet.has(p) && !(urlRegex && urlRegex.test(r.pagePath))) continue;
@@ -315,7 +293,7 @@ export async function buildReportTimeline(
       d.ga4Sessions += r.sessions;
       d.ga4KeyEvents += r.keyEvents;
     }
-  } else {
+  } else if (gscScope.kind === "site") {
     for (const r of ga4Rows as Array<{ date: string; sessions: number; keyEvents: number }>) {
       const d = ensureDay(r.date);
       d.ga4Sessions += r.sessions;
@@ -323,7 +301,7 @@ export async function buildReportTimeline(
     }
   }
 
-  for (const r of bingRows) {
+  for (const r of gscScope.kind === "site" ? bingRows : []) {
     const d = ensureDay(r.date);
     d.bingClicks += r.clicks;
     d.bingImpr += r.impressions;
@@ -360,7 +338,7 @@ export async function buildReportTimeline(
     afterSnapshotId: e.afterSnapshotId,
   }));
 
-  const googleUpdates = GOOGLE_SEARCH_UPDATES.filter((u) => u.date >= startDate && u.date <= endDate);
+  const googleUpdates = googleUpdatesBetween(startDate, endDate);
 
   // Build Week-on-Week buckets (7-day windows ending on latest date)
   const weeklySeries: Array<{
@@ -461,11 +439,23 @@ export async function buildReportTimeline(
   // Presentation-ready period buckets (labelled, with completeness metadata) for the WoW / MoM matrix
   const fmtShort = (d: string) =>
     new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  // Analytics and Bing can start later or sync later than Search Console. Count the days each one
+  // really covers, so a gap is shown as a gap and never as a fall to zero.
+  const spanOf = (has: (p: TimelinePoint) => boolean) => {
+    const days = series.filter(has);
+    return days.length ? { from: days[0].date, to: days[days.length - 1].date } : null;
+  };
+  const ga4Span = spanOf((p) => p.ga4Sessions > 0);
+  const bingSpan = spanOf((p) => p.bingClicks > 0 || p.bingImpressions > 0);
+  const daysIn = (slice: TimelinePoint[], span: { from: string; to: string } | null) =>
+    span ? slice.filter((p) => p.date >= span.from && p.date <= span.to).length : 0;
   const sumBucket = (slice: TimelinePoint[]) => {
     const clicks = slice.reduce((s, p) => s + p.gscClicks, 0);
     const impr = slice.reduce((s, p) => s + p.gscImpressions, 0);
     const posWeighted = slice.reduce((s, p) => s + p.gscPosition * p.gscImpressions, 0);
     return {
+      ga4Days: daysIn(slice, ga4Span),
+      bingDays: daysIn(slice, bingSpan),
       gscClicks: clicks,
       gscImpressions: impr,
       gscCtr: impr > 0 ? Number(((clicks / impr) * 100).toFixed(2)) : 0,
@@ -504,18 +494,22 @@ export async function buildReportTimeline(
   const ga4HasData = series.some((p) => p.ga4Sessions > 0);
   const bingHasData = series.some((p) => p.bingClicks > 0 || p.bingImpressions > 0);
 
+  // Cards describe the latest 28 days, the same period as the rest of the report.
+  const cardStart = addDays(endDate, -27);
+  const cardDates = { gte: cardStart > startDate ? cardStart : startDate, lte: endDate };
+
   // Compute modular Card Data (Branded, Intent Split, Conversions, User Flow, Tracked Queries/Pages, AI)
   const [qFacts, pFacts, qClasses, ga4LpCh, aiChFacts, cfBotAgg, bingAiAgg, siloRow] = await Promise.all([
     prisma.gscQueryFact.findMany({
       where: {
         siteId: report.siteId,
-        date: dateFilter,
+        date: cardDates,
         ...(hasQueryScope && scope.queries.length > 0 && !queryRegex ? { query: { in: scope.queries } } : {}),
       },
       select: { query: true, clicks: true, impressions: true, positionSum: true, isBranded: true },
     }),
     prisma.gscPageFact.findMany({
-      where: { siteId: report.siteId, date: dateFilter },
+      where: { siteId: report.siteId, date: cardDates },
       select: { pageUrl: true, clicks: true, impressions: true, positionSum: true },
     }),
     prisma.queryClassification.findMany({
@@ -523,19 +517,19 @@ export async function buildReportTimeline(
       select: { query: true, primaryIntent: true },
     }),
     prisma.ga4LandingPageChannelFact.findMany({
-      where: { siteId: report.siteId, date: dateFilter },
+      where: { siteId: report.siteId, date: cardDates },
       select: { landingPage: true, sessions: true, engagedSessions: true, keyEvents: true, revenue: true },
     }),
     prisma.ga4ChannelFact.findMany({
-      where: { siteId: report.siteId, date: dateFilter, isAiReferral: true },
+      where: { siteId: report.siteId, date: cardDates, isAiReferral: true },
       select: { sessions: true },
     }),
     prisma.crawlerLogSummary.aggregate({
-      where: { siteId: report.siteId, date: dateFilter, botCategory: { in: ["AI_ASSISTANT", "AI_TRAINING"] } },
+      where: { siteId: report.siteId, date: cardDates, botCategory: { in: ["AI_ASSISTANT", "AI_TRAINING"] } },
       _sum: { requests: true },
     }),
     prisma.bingAiCitationDailyFact.aggregate({
-      where: { siteId: report.siteId, date: dateFilter },
+      where: { siteId: report.siteId, date: cardDates },
       _sum: { citationCount: true },
     }),
     scope.siloId
@@ -691,20 +685,44 @@ export async function buildReportTimeline(
 
   const [dimFacts, chFacts, botFacts, bingQFacts] = await Promise.all([
     needDims
-      ? prisma.gscDimensionFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      ? prisma.gscDimensionFact.findMany({ where: { siteId: report.siteId, date: cardDates } })
       : Promise.resolve([]),
     needCh
-      ? prisma.ga4ChannelFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      ? prisma.ga4ChannelFact.findMany({ where: { siteId: report.siteId, date: cardDates } })
       : Promise.resolve([]),
     needBots
-      ? prisma.crawlerLogSummary.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      ? prisma.crawlerLogSummary.findMany({ where: { siteId: report.siteId, date: cardDates } })
       : Promise.resolve([]),
     needBingQ
-      ? prisma.bingQueryFact.findMany({ where: { siteId: report.siteId, date: dateFilter } })
+      ? prisma.bingQueryFact.findMany({ where: { siteId: report.siteId, date: cardDates } })
       : Promise.resolve([]),
   ]);
 
+  const liveRows = async (dimension: "query" | "page") => {
+    if (!customSpecs.some((c) => c.dimension === dimension && c.source !== "bing")) return null;
+    const [cur, prev] = await Promise.all([
+      getGscRows(report.siteId, gscScope, dimension, cardDates.gte, endDate),
+      getGscRows(report.siteId, gscScope, dimension, addDays(cardStart, -28), addDays(cardStart, -1)),
+    ]);
+    const prevBy = new Map(prev.map((r) => [r.key, r]));
+    return cur.map((r) => {
+      const shape = (x: typeof r | undefined) => ({
+        clicks: x?.clicks ?? 0,
+        impressions: x?.impressions ?? 0,
+        ctr: x && x.impressions > 0 ? Number(((x.clicks / x.impressions) * 100).toFixed(2)) : 0,
+        position: x && x.impressions > 0 ? Number((x.positionSum / x.impressions).toFixed(1)) : 0,
+      });
+      return { key: r.key, ...shape(r), before: shape(prevBy.get(r.key)) };
+    });
+  };
+  const [liveQueries, livePages] = await Promise.all([liveRows("query"), liveRows("page")]);
+  const pagesByPath = new Map(trackedPages.map((p) => [p.path, p]));
+
   const evaluatedCustomCards: EvaluatedCustomCard[] = customSpecs.map((spec) => {
+    const prevOf = (before: Record<string, number>): Record<string, number> => {
+      const v = before[spec.metrics[0] ?? "clicks"];
+      return v === undefined ? {} : { prev: v };
+    };
     const lim = Math.min(25, Math.max(1, spec.limit ?? 8));
     const qRe = spec.filters?.queryRegex ? new RegExp(spec.filters.queryRegex, "i") : null;
     const uRe = spec.filters?.urlRegex ? new RegExp(spec.filters.urlRegex, "i") : null;
@@ -728,36 +746,36 @@ export async function buildReportTimeline(
         position: v.impressions > 0 ? Number((v.posSum / v.impressions).toFixed(1)) : 0,
       }));
     } else if (spec.dimension === "query") {
-      rows = Array.from(queryAgg.entries())
-        .filter(([q, v]) => {
-          if (qRe && !qRe.test(q)) return false;
-          if (spec.filters?.isBranded !== undefined && v.isBranded !== spec.filters.isBranded) return false;
-          if (spec.filters?.intent && v.intent.toLowerCase() !== spec.filters.intent.toLowerCase()) return false;
-          const pos = v.impr > 0 ? v.posSum / v.impr : 0;
-          if (spec.filters?.minPosition !== undefined && pos < spec.filters.minPosition) return false;
-          if (spec.filters?.maxPosition !== undefined && pos > spec.filters.maxPosition) return false;
-          if (spec.filters?.minImpressions !== undefined && v.impr < spec.filters.minImpressions) return false;
+      rows = (liveQueries ?? [])
+        .filter((r) => {
+          const known = queryAgg.get(r.key);
+          const f = spec.filters;
+          if (qRe && !qRe.test(r.key)) return false;
+          if (f?.isBranded !== undefined && known?.isBranded !== f.isBranded) return false;
+          if (f?.intent && (known?.intent ?? "").toLowerCase() !== f.intent.toLowerCase()) return false;
+          if (f?.minPosition !== undefined && r.position < f.minPosition) return false;
+          if (f?.maxPosition !== undefined && r.position > f.maxPosition) return false;
+          if (f?.minImpressions !== undefined && r.impressions < f.minImpressions) return false;
           return true;
         })
-        .map(([label, v]) => ({
-          label,
-          clicks: v.clicks,
-          impressions: v.impr,
-          ctr: v.impr > 0 ? Number(((v.clicks / v.impr) * 100).toFixed(2)) : 0,
-          position: v.impr > 0 ? Number((v.posSum / v.impr).toFixed(1)) : 0,
-        }));
+        .map((r) => ({ label: r.key, clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position, ...prevOf(r.before) }));
     } else if (spec.dimension === "page") {
-      rows = trackedPages
-        .filter((p) => (!uRe || uRe.test(p.pageUrl)) && (spec.filters?.minImpressions === undefined || p.impressions >= spec.filters.minImpressions))
-        .map((p) => ({
-          label: p.path,
-          clicks: p.clicks,
-          impressions: p.impressions,
-          ctr: p.ctr,
-          position: p.position,
-          sessions: p.ga4Sessions,
-          keyEvents: p.ga4KeyEvents,
-        }));
+      rows = (livePages ?? [])
+        .filter((r) => (!uRe || uRe.test(r.key) || uRe.test(normalizeUrlPath(r.key))) && (spec.filters?.minImpressions === undefined || r.impressions >= spec.filters.minImpressions))
+        .map((r) => {
+          const path = normalizeUrlPath(r.key);
+          const known = pagesByPath.get(path);
+          return {
+            label: path,
+            clicks: r.clicks,
+            impressions: r.impressions,
+            ctr: r.ctr,
+            position: r.position,
+            sessions: known?.ga4Sessions ?? 0,
+            keyEvents: known?.ga4KeyEvents ?? 0,
+            ...prevOf(r.before),
+          };
+        });
     } else if (spec.dimension === "intent") {
       rows = cardData.intentSplit.map((i) => ({
         label: i.intent,
@@ -843,12 +861,20 @@ export async function buildReportTimeline(
 
     const sortKey = spec.sortBy ?? spec.metrics[0] ?? "clicks";
     if (spec.dimension !== "date") {
-      rows.sort((a, b) => Number(b[sortKey] ?? 0) - Number(a[sortKey] ?? 0));
+      const dir = sortKey === "position" ? 1 : -1;
+      rows.sort((a, b) => dir * (Number(a[sortKey] ?? 0) - Number(b[sortKey] ?? 0)));
     }
     const sliced = rows.slice(0, lim);
     const totals: Record<string, number> = {};
     for (const m of spec.metrics) {
-      totals[m] = sliced.reduce((s, r) => s + Number(r[m] ?? 0), 0);
+      // Rates and positions can't be added up; weight them by impressions.
+      const isRate = m === "ctr" || m === "position";
+      const weight = sliced.reduce((s, r) => s + Number(r.impressions ?? 0), 0);
+      totals[m] = isRate
+        ? weight > 0
+          ? Number((sliced.reduce((s, r) => s + Number(r[m] ?? 0) * Number(r.impressions ?? 0), 0) / weight).toFixed(2))
+          : 0
+        : sliced.reduce((s, r) => s + Number(r[m] ?? 0), 0);
     }
     return { spec, totals, rows: sliced };
   });
@@ -889,6 +915,7 @@ export async function buildReportTimeline(
   };
 }
 
+/** Scores every plotted event with the shared impact model (see impact-model.ts). */
 export async function evaluateReportEvents(
   reportId: string,
   options?: { eventId?: string; windowDays?: number }
@@ -897,202 +924,94 @@ export async function evaluateReportEvents(
   overallVerdict: EventImpactVerdict;
   evaluations: EventImpactEvaluation[];
 }> {
-  const windowDays = Math.min(28, Math.max(7, options?.windowDays ?? 14));
-  const timeline = await buildReportTimeline(reportId, { days: 90 });
-  const targetEvents = options?.eventId
-    ? timeline.events.filter((e) => e.id === options.eventId)
-    : timeline.events;
-
-  const siteKeyEventsAgg = await prisma.ga4DailyFact.aggregate({
-    where: { siteId: timeline.report.siteId },
-    _sum: { keyEvents: true },
-  });
-  const ga4HasKeyEvents = (siteKeyEventsAgg._sum.keyEvents ?? 0) > 0;
-
-  const maxDate =
-    timeline.series[timeline.series.length - 1]?.date ??
-    new Date().toISOString().slice(0, 10);
+  const report = await prisma.clientReport.findFirst({ where: { id: reportId, deletedAt: null } });
+  if (!report) throw new Error(`Report "${reportId}" not found.`);
+  const scope = await resolveReportScope(report);
+  const gscScope = toGscScope(scope);
+  const history = await getGscHistory(report.siteId, gscScope);
+  const [work, rows] = await Promise.all([
+    loadWork(
+      { siteId: report.siteId, reportId, scope: gscScope, audience: "team", maxWindowDays: options?.windowDays },
+      history.points,
+      toWeeks(history.points, history.coverageStart, history.coverageEnd)
+    ),
+    prisma.reportEvent.findMany({ where: { siteId: report.siteId, OR: [{ reportId }, { reportId: null }] } }),
+  ]);
+  const rowById = new Map(rows.map((r) => [r.id, r]));
 
   const evaluations: EventImpactEvaluation[] = [];
-
-  for (const ev of targetEvents) {
-    const beforeStart = addDaysStr(ev.date, -windowDays);
-    const beforeEnd = addDaysStr(ev.date, -1);
-    const afterStart = ev.date;
-    const rawAfterEnd = addDaysStr(ev.date, windowDays - 1);
-    const afterEnd = rawAfterEnd > maxDate ? maxDate : rawAfterEnd;
-
-    const beforePts = timeline.series.filter((p) => p.date >= beforeStart && p.date <= beforeEnd);
-    const afterPts = timeline.series.filter((p) => p.date >= afterStart && p.date <= afterEnd);
-    const postDaysAvailable = afterPts.length;
-
-    const sumPts = (pts: TimelinePoint[]) => {
-      const clicks = pts.reduce((s, p) => s + p.gscClicks, 0);
-      const impr = pts.reduce((s, p) => s + p.gscImpressions, 0);
-      const posWeighted = pts.reduce((s, p) => s + p.gscPosition * p.gscImpressions, 0);
-      const sess = pts.reduce((s, p) => s + p.ga4Sessions, 0);
-      const ke = pts.reduce((s, p) => s + p.ga4KeyEvents, 0);
-      return {
-        clicks,
-        impr,
-        ctr: impr > 0 ? Number(((clicks / impr) * 100).toFixed(2)) : 0,
-        pos: impr > 0 ? Number((posWeighted / impr).toFixed(1)) : 0,
-        sess,
-        ke,
-      };
-    };
-
-    const b = sumPts(beforePts);
-    const a = sumPts(afterPts);
-
-    const calcDelta = (beforeVal: number, afterVal: number) => ({
-      before: beforeVal,
-      after: afterVal,
-      delta: Number((afterVal - beforeVal).toFixed(2)),
-      deltaPct: beforeVal > 0 ? Number((((afterVal - beforeVal) / beforeVal) * 100).toFixed(1)) : null,
+  for (const w of work) {
+    const row = rowById.get(w.id);
+    if (!row || !w.impact || (options?.eventId && w.id !== options.eventId)) continue;
+    const { before: b, after: a } = w.impact;
+    const count = (x: number, y: number) => ({
+      before: x,
+      after: y,
+      delta: y - x,
+      deltaPct: x > 0 ? Number((((y - x) / x) * 100).toFixed(1)) : null,
     });
+    const rate = (x: number, y: number) => ({ before: Number(x.toFixed(2)), after: Number(y.toFixed(2)), delta: Number((y - x).toFixed(2)) });
 
-    const clicksMetric = calcDelta(b.clicks, a.clicks);
-    const imprMetric = calcDelta(b.impr, a.impr);
-    const ctrDelta = Number((a.ctr - b.ctr).toFixed(2));
-    const posDelta = Number((a.pos - b.pos).toFixed(1));
-    const sessMetric = calcDelta(b.sess, a.sess);
-    const keMetric = calcDelta(b.ke, a.ke);
-
-    const confounders = GOOGLE_SEARCH_UPDATES.filter(
-      (u) => u.date >= beforeStart && u.date <= afterEnd
-    ).map((u) => `${u.name} (${u.date})`);
-
-    const totalClicks = b.clicks + a.clicks;
-    const totalImpr = b.impr + a.impr;
-    const confidence: "HIGH" | "MEDIUM" | "LOW" =
-      postDaysAvailable < 5 || (totalClicks < 20 && totalImpr < 200)
-        ? "LOW"
-        : totalClicks >= 200
-          ? "HIGH"
-          : "MEDIUM";
-
-    let verdict: EventImpactVerdict = "NEUTRAL";
-    if (postDaysAvailable < 3) {
-      verdict = "TOO_EARLY";
-    } else {
-      const clicksPct = clicksMetric.deltaPct ?? 0;
-      const posImproved = b.pos > 0 && a.pos > 0 && posDelta <= -0.5;
-      const posDeclined = b.pos > 0 && a.pos > 0 && posDelta >= 0.5;
-      const posSignal = clicksPct >= 5 || ctrDelta >= 0.2 || posImproved;
-      const negSignal = clicksPct <= -5 || ctrDelta <= -0.2 || posDeclined;
-      if (posSignal && negSignal) verdict = "MIXED";
-      else if (posSignal) verdict = "POSITIVE";
-      else if (negSignal) verdict = "NEGATIVE";
+    // Movers are only fetched when one event is asked for: it costs two extra Search Console calls.
+    let topMovers: EventImpactEvaluation["topMovers"] = [];
+    if (options?.eventId && w.impact.verdict !== "TOO_EARLY") {
+      const s: GscScope = w.urls.length ? { kind: "pages", items: w.urls } : w.queries.length ? { kind: "queries", items: w.queries } : gscScope;
+      const [bq, aq] = await Promise.all([
+        getGscRows(report.siteId, s, "query", b.start, b.end),
+        getGscRows(report.siteId, s, "query", a.start, a.end),
+      ]);
+      const bMap = new Map(bq.map((q) => [q.key, q.clicks]));
+      const aMap = new Map(aq.map((q) => [q.key, q.clicks]));
+      topMovers = Array.from(new Set([...bMap.keys(), ...aMap.keys()]))
+        .map((label) => {
+          const beforeClicks = bMap.get(label) ?? 0;
+          const afterClicks = aMap.get(label) ?? 0;
+          return { label, beforeClicks, afterClicks, deltaClicks: afterClicks - beforeClicks };
+        })
+        .filter((m) => m.deltaClicks !== 0)
+        .sort((x, y) => Math.abs(y.deltaClicks) - Math.abs(x.deltaClicks))
+        .slice(0, 8);
     }
-
-    // Top query movers in report site/scope between before and after
-    const [bQueries, aQueries] = await Promise.all([
-      prisma.gscQueryFact.groupBy({
-        by: ["query"],
-        where: {
-          siteId: timeline.report.siteId,
-          date: { gte: beforeStart, lte: beforeEnd },
-          ...(timeline.report.scope.queries.length > 0
-            ? { query: { in: timeline.report.scope.queries } }
-            : {}),
-        },
-        _sum: { clicks: true },
-      }),
-      prisma.gscQueryFact.groupBy({
-        by: ["query"],
-        where: {
-          siteId: timeline.report.siteId,
-          date: { gte: afterStart, lte: afterEnd },
-          ...(timeline.report.scope.queries.length > 0
-            ? { query: { in: timeline.report.scope.queries } }
-            : {}),
-        },
-        _sum: { clicks: true },
-      }),
-    ]);
-
-    const bQMap = new Map(bQueries.map((q) => [q.query, q._sum.clicks ?? 0]));
-    const allQ = new Set([...bQMap.keys(), ...aQueries.map((q) => q.query)]);
-    const topMovers = Array.from(allQ)
-      .map((q) => {
-        const bc = bQMap.get(q) ?? 0;
-        const ac = aQueries.find((x) => x.query === q)?._sum.clicks ?? 0;
-        return { label: q, beforeClicks: bc, afterClicks: ac, deltaClicks: ac - bc };
-      })
-      .filter((m) => m.deltaClicks !== 0)
-      .sort((x, y) => Math.abs(y.deltaClicks) - Math.abs(x.deltaClicks))
-      .slice(0, 8);
-
-    // Optional snapshot diff
-    let snapshotDiff: EventImpactEvaluation["snapshotDiff"] = null;
-    if (ev.affectedUrls[0]) {
-      const snaps = await prisma.pageSnapshot.findMany({
-        where: { siteId: timeline.report.siteId, url: ev.affectedUrls[0] },
-        orderBy: { capturedAt: "asc" },
-        take: 10,
-      });
-      if (snaps.length >= 2) {
-        const first = snaps[0];
-        const last = snaps[snaps.length - 1];
-        snapshotDiff = {
-          url: ev.affectedUrls[0],
-          titleBefore: first.title,
-          titleAfter: last.title,
-          metaBefore: first.metaDescription,
-          metaAfter: last.metaDescription,
-          wordDelta: last.wordCount - first.wordCount,
-        };
-      }
-    }
-
-    const summary =
-      verdict === "TOO_EARLY"
-        ? `Only ${postDaysAvailable} post-event day(s) available since ${ev.date}; wait at least 3–7 days for reliable impact.`
-        : verdict === "POSITIVE"
-          ? `Positive movement after "${ev.title}" (${ev.date}): GSC clicks ${clicksMetric.delta >= 0 ? "+" : ""}${clicksMetric.delta} (${clicksMetric.deltaPct ?? 0}%), CTR ${ctrDelta >= 0 ? "+" : ""}${ctrDelta}pp.`
-          : verdict === "NEGATIVE"
-            ? `Decline observed after "${ev.title}" (${ev.date}): GSC clicks ${clicksMetric.delta} (${clicksMetric.deltaPct ?? 0}%), CTR ${ctrDelta}pp.`
-            : verdict === "MIXED"
-              ? `Mixed signals after "${ev.title}" (${ev.date}): clicks moved ${clicksMetric.delta >= 0 ? "+" : ""}${clicksMetric.delta} while CTR shifted ${ctrDelta >= 0 ? "+" : ""}${ctrDelta}pp.`
-              : `No material shift detected in the ${windowDays}d window around "${ev.title}" (${ev.date}).`;
 
     evaluations.push({
-      event: ev,
-      windowDays,
-      beforeRange: `${beforeStart}..${beforeEnd}`,
-      afterRange: `${afterStart}..${afterEnd}`,
-      postDaysAvailable,
-      verdict,
-      confidence,
-      ga4HasKeyEvents,
-      summary,
-      confounders,
+      event: {
+        id: row.id,
+        siteId: row.siteId,
+        reportId: row.reportId,
+        date: row.date,
+        title: row.title,
+        category: row.category,
+        note: row.note,
+        affectedUrls: w.urls,
+        affectedQueries: w.queries,
+        trackedMetrics: safeJsonArray(row.trackedMetricsJson),
+        source: row.source,
+        beforeSnapshotId: row.beforeSnapshotId,
+        afterSnapshotId: row.afterSnapshotId,
+      },
+      windowDays: w.impact.windowDays,
+      beforeRange: `${b.start}..${b.end}`,
+      afterRange: `${a.start}..${a.end}`,
+      postDaysAvailable: w.impact.postDays,
+      verdict: w.impact.verdict,
+      confidence: w.impact.confidence,
+      summary: w.impact.headline,
+      impact: w.impact,
+      confounders: w.impact.overlappingUpdates,
       metrics: {
-        gscClicks: clicksMetric,
-        gscImpressions: imprMetric,
-        gscCtr: { before: b.ctr, after: a.ctr, delta: ctrDelta },
-        gscPosition: { before: b.pos, after: a.pos, delta: posDelta },
-        ga4Sessions: sessMetric,
-        ga4KeyEvents: keMetric,
+        gscClicks: count(b.clicks, a.clicks),
+        gscImpressions: count(b.impressions, a.impressions),
+        gscCtr: rate(b.ctr, a.ctr),
+        gscPosition: rate(b.position, a.position),
       },
       topMovers,
-      snapshotDiff,
+      snapshotDiff: w.pageChange,
     });
   }
 
-  const hasPos = evaluations.some((e) => e.verdict === "POSITIVE");
-  const hasNeg = evaluations.some((e) => e.verdict === "NEGATIVE");
+  const pos = evaluations.some((e) => e.verdict === "POSITIVE" || e.verdict === "NEW");
+  const neg = evaluations.some((e) => e.verdict === "NEGATIVE");
   const overallVerdict: EventImpactVerdict =
-    evaluations.length === 0
-      ? "NEUTRAL"
-      : hasPos && hasNeg
-        ? "MIXED"
-        : hasPos
-          ? "POSITIVE"
-          : hasNeg
-            ? "NEGATIVE"
-            : evaluations[0].verdict;
-
+    pos && neg ? "MIXED" : pos ? "POSITIVE" : neg ? "NEGATIVE" : evaluations[0]?.verdict ?? "NEUTRAL";
   return { reportId, overallVerdict, evaluations };
 }

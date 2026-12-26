@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { formatCompact } from "@/components/v4/format";
 
 export interface PeriodBucket {
@@ -8,6 +9,9 @@ export interface PeriodBucket {
   range: string; // sub label e.g. "Dec 17 – Dec 23"
   days: number;
   expectedDays: number;
+  /** Days inside this period that Analytics / Bing have data for. */
+  ga4Days: number;
+  bingDays: number;
   gscClicks: number;
   gscImpressions: number;
   gscCtr: number;
@@ -50,9 +54,12 @@ function isComplete(b: PeriodBucket) {
   return b.days >= b.expectedDays;
 }
 
+/** Days of data this source has in the period. Zero means unknown, which is not the same as none. */
+const coveredDays = (src: Source, b: PeriodBucket) => (src === "ga4" ? b.ga4Days : src === "bing" ? b.bingDays : b.days);
+
 /** Returns { text, tone } describing change vs previous complete period. */
 function deltaFor(def: MetricDef, cur: PeriodBucket, prev: PeriodBucket | undefined) {
-  if (!prev || !isComplete(cur) || !isComplete(prev)) return null;
+  if (!prev || coveredDays(def.source, cur) < cur.expectedDays || coveredDays(def.source, prev) < prev.expectedDays) return null;
   const a = def.get(cur);
   const b = def.get(prev);
   if (def.kind === "rate") {
@@ -87,6 +94,7 @@ export function buildMatrixTsv(buckets: PeriodBucket[], connected: { ga4: boolea
     rows.push(
       [`${prefix} ${def.label}`, ...buckets.map((b) => {
         const v = def.get(b);
+        if (coveredDays(def.source, b) === 0) return "";
         return def.kind === "rate" ? `${v.toFixed(2)}%` : def.kind === "position" ? (v > 0 ? v.toFixed(1) : "") : Math.round(v);
       })].join("\t")
     );
@@ -105,6 +113,12 @@ export function ReportPeriodMatrix({
   ga4Connected: boolean;
   bingConnected: boolean;
 }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  // Open on the latest period; earlier ones are a scroll to the left.
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
+  }, [mode, buckets.length]);
+
   if (buckets.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[#E3DFD4] p-8 text-center text-[12px] text-[#6B6A64]">
@@ -121,9 +135,9 @@ export function ReportPeriodMatrix({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B6A64]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6B6A64]">
         <span>
-          Metrics down Column A · each {mode} in its own column, oldest → newest. Change is shown vs the previous complete {mode}.
+          Change is against the previous complete {mode}. Scroll left for earlier {mode}s.
         </span>
         <span className="inline-flex items-center gap-3">
           <span><span className="text-[#1E7A4C] font-semibold">Green</span> = improving</span>
@@ -132,11 +146,11 @@ export function ReportPeriodMatrix({
         </span>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-[#E7E3DA]">
+      <div ref={scroller} className="overflow-x-auto rounded-xl border border-[#E7E3DA]">
         <table className="w-full border-separate border-spacing-0 text-[12px]">
           <thead>
             <tr>
-              <th className="sticky left-0 z-20 min-w-[170px] border-b border-r border-[#E7E3DA] bg-[#FAF8F4] px-3 py-2.5 text-left font-mono-label text-[10px] uppercase tracking-[0.06em] text-[#6B6A64]">
+              <th className="sticky left-0 z-20 min-w-[170px] border-b border-r border-[#E7E3DA] bg-[#FAF8F4] px-3 py-2.5 text-left text-[12px] font-normal text-[#6B6A64]">
                 Metric
               </th>
               {buckets.map((b, i) => (
@@ -147,14 +161,14 @@ export function ReportPeriodMatrix({
                   }`}
                 >
                   <div className="text-[12px] font-semibold text-[#141413]">{b.label}</div>
-                  <div className="text-[10px] font-normal text-[#6B6A64] whitespace-nowrap">{b.range}</div>
+                  <div className="text-[12px] font-normal text-[#6B6A64] whitespace-nowrap">{b.range}</div>
                   {!isComplete(b) && (
-                    <div className="mt-0.5 inline-block rounded bg-[#FEF5E4] px-1.5 py-px text-[9px] font-medium text-[#996609]">
+                    <div className="mt-0.5 inline-block rounded bg-[#FEF5E4] px-1.5 py-px text-[11px] font-medium text-[#996609]">
                       Partial · {b.days}/{b.expectedDays}d
                     </div>
                   )}
                   {i === lastIdx && isComplete(b) && (
-                    <div className="mt-0.5 inline-block rounded bg-[#141413] px-1.5 py-px text-[9px] font-medium text-white">Latest</div>
+                    <div className="mt-0.5 inline-block rounded bg-[#141413] px-1.5 py-px text-[11px] font-medium text-white">Latest</div>
                   )}
                 </th>
               ))}
@@ -187,13 +201,13 @@ function SourceGroup({
     <>
       <tr>
         <td
-          colSpan={buckets.length + 1}
-          className="sticky left-0 border-b border-[#E7E3DA] px-3 py-1.5 font-mono-label text-[10px] uppercase tracking-[0.07em] text-[#5C5B55]"
+          className="sticky left-0 z-10 whitespace-nowrap border-b border-[#E7E3DA] px-3 py-1.5 text-[12px] font-medium text-[#3D3C38]"
           style={{ backgroundColor: meta.tint }}
         >
           <span className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ backgroundColor: meta.dot }} />
           {meta.label}
         </td>
+        <td colSpan={buckets.length} className="border-b border-[#E7E3DA]" style={{ backgroundColor: meta.tint }} />
       </tr>
       {metrics.map((def) => (
         <tr key={def.id} className="group">
@@ -202,6 +216,7 @@ function SourceGroup({
           </td>
           {buckets.map((b, i) => {
             const d = deltaFor(def, b, buckets[i - 1]);
+            const has = coveredDays(src, b);
             return (
               <td
                 key={b.key}
@@ -209,9 +224,9 @@ function SourceGroup({
                   i === lastIdx ? "bg-[#FBF9F5]" : "bg-white"
                 }`}
               >
-                <div className="tabular-nums text-[13px] font-semibold text-[#141413]">{def.fmt(def.get(b))}</div>
-                <div className={`text-[10.5px] tabular-nums ${d ? TONE_CLASS[d.tone] : "text-transparent"}`}>
-                  {d ? d.text : "·"}
+                <div className="tabular-nums text-[13px] font-semibold text-[#141413]">{has === 0 ? <span className="font-normal text-[#8A8880]">–</span> : def.fmt(def.get(b))}</div>
+                <div className={`text-[12px] tabular-nums ${d ? TONE_CLASS[d.tone] : "text-transparent"}`}>
+                  {d ? d.text : src !== "gsc" && has > 0 && has < b.expectedDays ? <span className="text-[#996609]">{has} of {b.expectedDays} days</span> : "·"}
                 </div>
               </td>
             );

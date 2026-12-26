@@ -87,6 +87,8 @@ import {
 import {
   createMcpReport,
   createMcpReportShareLink,
+  getMcpProjectTimeline,
+  manageMcpDemand,
   deleteMcpReport,
   getMcpReport,
   getReportTimelineInsights,
@@ -2494,6 +2496,14 @@ export async function executeMcpTool(
         result = await getReportTimelineInsights(user, args as Parameters<typeof getReportTimelineInsights>[1]);
         break;
       }
+      if (act === "project_timeline") {
+        result = await getMcpProjectTimeline(user, args as Parameters<typeof getMcpProjectTimeline>[1]);
+        break;
+      }
+      if (act === "demand_get" || act === "demand_import" || act === "demand_refresh") {
+        result = await manageMcpDemand(user, { ...(args as Record<string, unknown>), ...(siteId ? { siteId } : {}), action: act } as Parameters<typeof manageMcpDemand>[1]);
+        break;
+      }
       if (act === "share") {
         result = await createMcpReportShareLink(user, args as Parameters<typeof createMcpReportShareLink>[1]);
         break;
@@ -2765,14 +2775,14 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
     group: "Custom Reports & Event Timeline",
     accessMode: "WRITE",
     description:
-      "Create/fetch custom reports, add N custom cards with chosen presentation (kpi_grid|ranked_bars|split_comparison|table|trend_line), plot timeline events, share client links, and get Before/After insights. Actions: create, list, get, update, add_card, delete, plot_event, get_insights, share.",
+      "Create/fetch custom reports, add N custom cards with chosen presentation (kpi_grid|ranked_bars|split_comparison|table|trend_line), plot timeline events, share client links, and get impact insights measured against the rest of the site. project_timeline returns the whole project: all work with impact, KPIs, card findings and Google updates. demand_get / demand_import / demand_refresh read, push or pull Keyword Planner search volumes. Pass urls or queries on plot_event so impact is measured on those pages only. Actions: create, list, get, update, add_card, delete, plot_event, get_insights, share, project_timeline, demand_get, demand_import, demand_refresh.",
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
         action: {
           type: "string",
-          enum: ["create", "list", "get", "update", "add_card", "delete", "plot_event", "get_insights", "share"],
+          enum: ["create", "list", "get", "update", "add_card", "delete", "plot_event", "get_insights", "share", "project_timeline", "demand_get", "demand_import", "demand_refresh"],
         },
         siteId: { type: "string" },
         reportId: { type: "string" },
@@ -2796,6 +2806,14 @@ export const MCP_COMPACT_TOOLS: McpToolDefinition[] = [
         label: { type: "string" },
         metricKeys: { type: "array", items: { type: "string" } },
         cadence: { type: "string", enum: ["Weekly", "Monthly"] },
+        projectStart: { type: "string", description: "YYYY-MM-DD the engagement began (action=update)" },
+        showImpactToClient: { type: "boolean", description: "Show impact results on the client link (action=update)" },
+        keywords: {
+          type: "array",
+          items: { type: "object" },
+          description: "demand_import rows: { keyword, avgMonthly?, monthly?: { 'YYYY-MM': searches } }",
+        },
+        geo: { type: "string", enum: ["IN", "US", "GB", "AE", "CA", "AU"] },
         date: { type: "string" },
         category: { type: "string" },
         note: { type: "string" },

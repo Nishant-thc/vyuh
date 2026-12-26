@@ -40,6 +40,26 @@ export function buildGoogleAuthUrl(
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 
+/**
+ * Separate, narrow consent for Keyword Planner. Kept apart from the main Google sign-in so nobody
+ * who only shares Search Console is asked for Ads access, and so the Ads login can be a different
+ * Google account from the one that owns the Search Console properties.
+ */
+export const GOOGLE_ADS_OAUTH_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/adwords"];
+
+export function buildGoogleAdsAuthUrl(state: string, redirectUri: string): string {
+  const params = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID ?? "",
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: GOOGLE_ADS_OAUTH_SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "select_account consent",
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
 export async function exchangeGoogleCode(
   code: string,
   redirectUri?: string

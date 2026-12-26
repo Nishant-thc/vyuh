@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
+import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 
 export async function POST(
   request: Request,
@@ -50,6 +50,9 @@ export async function POST(
       sharePath: `/share/${created.token}`,
     });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to create share link";
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -77,6 +80,9 @@ export async function DELETE(
     });
     return NextResponse.json({ ok: true });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to revoke share link";
     return NextResponse.json({ error: message }, { status: 500 });
   }

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { headers } from "next/headers";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { getSessionUserId } from "@/lib/auth/session";
@@ -7,6 +8,10 @@ import { GlobalAiDrawer } from "@/components/GlobalAiDrawer";
 import { SidebarNav } from "@/components/v4/SidebarNav";
 
 export async function AppShell({ children }: { children: React.ReactNode }) {
+  if ((await headers()).get("x-vyuh-client-view") === "1") {
+    return <main className="min-h-screen bg-[#F5F3EE] text-[#141413]">{children}</main>;
+  }
+
   const realSessionUserId = await getSessionUserId();
   const isStagingPreview =
     process.env.VERCEL_GIT_COMMIT_REF === "staging" ||

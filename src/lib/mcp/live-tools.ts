@@ -1,3 +1,4 @@
+import { googleUpdatesBetween } from "@/lib/semantic/google-updates";
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { recordAuditEvent } from "@/lib/audit";
@@ -1070,9 +1071,7 @@ export async function executeRunLiveRca(
     });
   }
 
-  const relevantUpdates = GOOGLE_SEARCH_UPDATES.filter(
-    (u) => u.date >= args.compareStartDate && u.date <= args.endDate
-  );
+  const relevantUpdates = googleUpdatesBetween(args.compareStartDate, args.endDate);
 
   return {
     dataOrigin: "VYUH_ANALYSIS",

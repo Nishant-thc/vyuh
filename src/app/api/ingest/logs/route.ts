@@ -37,6 +37,12 @@ export async function POST(request: Request) {
   if (!rawPayload.trim()) {
     return NextResponse.json({ error: "Empty log payload" }, { status: 400 });
   }
+  if (rawPayload.length > 10 * 1024 * 1024) {
+    return NextResponse.json(
+      { error: "Log payload exceeds 10 MB limit. Split into smaller batches." },
+      { status: 413 }
+    );
+  }
 
   // Multi-domain org-level routing (`siteId=auto`)
   if (siteId === "auto") {

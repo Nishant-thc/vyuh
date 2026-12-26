@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
+import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 
 export async function POST(
   request: Request,
@@ -54,6 +54,9 @@ export async function POST(
 
     return NextResponse.json({ ok: true, event: created });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to plot timeline event";
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -72,9 +75,16 @@ export async function DELETE(
       return NextResponse.json({ error: "eventId is required" }, { status: 400 });
     }
 
-    const ev = await prisma.reportEvent.findFirst({
-      where: { id: eventId, reportId },
+    const report = await prisma.clientReport.findFirst({
+      where: { id: reportId, deletedAt: null },
+      select: { siteId: true },
     });
+    // Site-level work (reportId null) also shows on this report, so it can be deleted from here too.
+    const ev = report
+      ? await prisma.reportEvent.findFirst({
+          where: { id: eventId, siteId: report.siteId, OR: [{ reportId }, { reportId: null }] },
+        })
+      : null;
     if (!ev) {
       return NextResponse.json({ error: "Event not found" }, { status: 404 });
     }
@@ -83,6 +93,9 @@ export async function DELETE(
     await prisma.reportEvent.delete({ where: { id: ev.id } });
     return NextResponse.json({ ok: true, deletedId: ev.id });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     const message = err instanceof Error ? err.message : "Failed to delete event";
     return NextResponse.json({ error: message }, { status: 500 });
   }

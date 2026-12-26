@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
+import { AuthorizationError, assertSiteAccess, getCurrentUser } from "@/lib/auth/rbac";
 
 export async function GET(request: Request) {
   try {
@@ -210,6 +210,9 @@ export async function GET(request: Request) {
       },
     });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to compute report metrics" },
       { status: 500 }
@@ -254,6 +257,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ id: created.id, ok: true });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to save custom report" },
       { status: 400 }
@@ -301,6 +307,9 @@ export async function PATCH(request: Request) {
 
     return NextResponse.json({ id: updated.id, ok: true });
   } catch (err) {
+    if (err instanceof AuthorizationError) {
+      return NextResponse.json({ error: err.message }, { status: err.statusCode });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to update custom report" },
       { status: 400 }

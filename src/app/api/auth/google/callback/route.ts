@@ -8,9 +8,11 @@ import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { recordAuditEvent } from "@/lib/audit";
 import {
   exchangeGoogleCode,
+  GOOGLE_ADS_OAUTH_SCOPES,
   GOOGLE_OAUTH_SCOPES,
   listGoogleProperties,
 } from "@/lib/connectors/google";
+import { GOOGLE_ADS_PROVIDER } from "@/lib/connectors/google-ads";
 import { isBingOAuthConfigured } from "@/lib/connectors/bing";
 import { autoImportGoogleSitesForOrg } from "@/lib/connectors/auto-import";
 
@@ -46,6 +48,50 @@ export async function GET(request: Request) {
 
   try {
     const exchanged = await exchangeGoogleCode(code, redirectUri);
+
+    // Keyword Planner consent: store the Ads login on its own and stop. It must not import
+    // Search Console properties or touch the main Google connection.
+    if (state.startsWith("ads:")) {
+      const user = await getCurrentUser();
+      assertPermission(user, "manage_sources");
+      const encryptedCredentials = encryptSecret(
+        JSON.stringify({
+          accessToken: exchanged.accessToken,
+          refreshToken: exchanged.refreshToken,
+          expiresAt: Date.now() + exchanged.expiresIn * 1000,
+        })
+      );
+      const prev = await prisma.sourceConnection.findFirst({
+        where: { orgId: user.orgId, provider: GOOGLE_ADS_PROVIDER, accountEmail: exchanged.email },
+        select: { id: true },
+      });
+      const data = { status: "CONNECTED", errorMessage: null, lastSuccessAt: new Date(), encryptedCredentials };
+      if (prev) {
+        await prisma.sourceConnection.update({ where: { id: prev.id }, data });
+      } else {
+        await prisma.sourceConnection.create({
+          data: {
+            ...data,
+            orgId: user.orgId,
+            provider: GOOGLE_ADS_PROVIDER,
+            accountEmail: exchanged.email,
+            scopes: GOOGLE_ADS_OAUTH_SCOPES.join(" "),
+            tokenEncryptedRef: `aes256gcm://db/google-ads/${exchanged.email}`,
+          },
+        });
+      }
+      await recordAuditEvent({
+        orgId: user.orgId,
+        userId: user.id,
+        channel: "UI",
+        action: "GOOGLE_ADS_CONNECTED",
+        target: exchanged.email,
+        metadata: {},
+      });
+      return NextResponse.redirect(
+        `${baseUrl}/connect?info=${encodeURIComponent("Google Ads connected. Open a report's Search demand tab to get volumes.")}`
+      );
+    }
     const props = await listGoogleProperties(exchanged.accessToken);
 
     let activeUser;

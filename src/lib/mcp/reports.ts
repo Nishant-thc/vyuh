@@ -4,6 +4,12 @@ import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
 import { buildReportTimeline, evaluateReportEvents, type CustomReportCardSpec } from "@/lib/semantic/report-timeline";
+import { resolveReportScope, toGscScope } from "@/lib/semantic/report-timeline";
+import { buildDemandBlock, buildProjectReport, demandKeywordCandidates } from "@/lib/semantic/project-report";
+import { refreshDemandFromAds, saveDemandRows } from "@/lib/semantic/keyword-demand-store";
+import { normalizeKeyword, type KeywordDemandRow } from "@/lib/semantic/keyword-demand";
+import { getGscHistory, getGscRows, type GscScope } from "@/lib/connectors/gsc-history";
+import { addDays } from "@/lib/semantic/impact-model";
 import { takeSnapshots } from "@/lib/mcp/snapshots";
 import { approveMcpRequest } from "@/lib/mcp/workspace";
 
@@ -241,6 +247,8 @@ export async function updateMcpReport(
     addCustomCard?: CustomReportCardSpec;
     removeCustomCardId?: string;
     siloId?: string | null;
+    projectStart?: string | null;
+    showImpactToClient?: boolean;
     dryRun?: boolean;
   }
 ) {
@@ -260,6 +268,8 @@ export async function updateMcpReport(
     cards?: string[];
     customCards?: CustomReportCardSpec[];
     siloId?: string | null;
+    projectStart?: string | null;
+    showImpactToClient?: boolean;
   } = {};
   try {
     nextScope = JSON.parse(existing.scopeJson);
@@ -298,6 +308,8 @@ export async function updateMcpReport(
     nextScope.customCards = (nextScope.customCards ?? []).filter((c) => c.id !== args.removeCustomCardId);
   }
   if (args.siloId !== undefined) nextScope.siloId = args.siloId;
+  if (args.projectStart !== undefined) nextScope.projectStart = args.projectStart;
+  if (args.showImpactToClient !== undefined) nextScope.showImpactToClient = args.showImpactToClient;
 
   if (args.dryRun) {
     return { ok: true, dryRun: true, before: existing, nextScope };
@@ -495,4 +507,87 @@ export async function createMcpReportShareLink(
     },
   });
   return { ok: true, sharePath: `/share/${created.token}`, token: created.token };
+}
+
+/** Whole-project view for Claude: the same numbers the report page shows, without the daily rows. */
+export async function getMcpProjectTimeline(user: AuthContext, args: { reportId?: string; siteId?: string }) {
+  const target = await resolveDemandTarget(user, args);
+  if ("error" in target) return target.error;
+  const r = await buildProjectReport({
+    siteId: target.siteId,
+    reportId: args.reportId ?? null,
+    scope: target.scope,
+    projectStart: target.projectStart,
+    activeCards: target.cards,
+    audience: "team",
+  });
+  return {
+    coverage: r.coverage,
+    period: r.period,
+    projectStart: r.projectStart,
+    headline: r.headline,
+    subline: r.subline,
+    kpis: r.kpis,
+    sinceStart: r.sinceStart,
+    tally: r.tally,
+    work: r.work.map(({ weekly: _weekly, ...w }) => ({ ...w, urls: w.urls.slice(0, 10), queries: w.queries.slice(0, 10) })),
+    googleUpdates: r.updates,
+    findings: r.cards.map((c) => ({ card: c.title, headline: c.headline, detail: c.detail, next: c.action, top: c.table?.rows.slice(0, 5) })),
+    demand: r.demand.summary,
+    weekHeaders: ["weekStart", "clicks", "impressions", "position"],
+    weekRows: r.weeks.map((w) => [w.start, w.clicks, w.impressions, Number(w.position.toFixed(1))]),
+  };
+}
+
+async function resolveDemandTarget(user: AuthContext, args: { reportId?: string; siteId?: string }) {
+  if (args.reportId) {
+    const report = await prisma.clientReport.findFirst({ where: { id: args.reportId, deletedAt: null } });
+    if (!report) return { error: mcpStructuredError("REPORT_NOT_FOUND", `Report "${args.reportId}" not found.`) };
+    await assertSiteAccess(user, report.siteId, "view_analytics");
+    const scope = await resolveReportScope(report);
+    return { siteId: report.siteId, scope: toGscScope(scope), projectStart: scope.projectStart ?? null, cards: scope.cards };
+  }
+  if (!args.siteId) return { error: mcpStructuredError("MISSING_TARGET", "Pass reportId or siteId.") };
+  const site = await resolveAuthorizedSite(user, args.siteId);
+  return { siteId: site.id, scope: { kind: "site" } as GscScope, projectStart: null, cards: undefined };
+}
+
+export async function manageMcpDemand(
+  user: AuthContext,
+  args: {
+    action: "demand_get" | "demand_import" | "demand_refresh";
+    siteId?: string;
+    reportId?: string;
+    keywords?: Array<{ keyword?: string; avgMonthly?: number; monthly?: Record<string, number> } | string>;
+    geo?: string;
+  }
+) {
+  const target = await resolveDemandTarget(user, args);
+  if ("error" in target) return target.error;
+
+  if (args.action === "demand_import") {
+    const rows: KeywordDemandRow[] = (args.keywords ?? []).flatMap((k) => {
+      if (typeof k === "string" || !k.keyword?.trim()) return [];
+      const monthly = Object.fromEntries(
+        Object.entries(k.monthly ?? {}).filter(([m, v]) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m) && Number.isFinite(Number(v)) && Number(v) >= 0).map(([m, v]) => [m, Number(v)])
+      );
+      return [{ keyword: normalizeKeyword(k.keyword), avgMonthly: Number.isFinite(k.avgMonthly) ? Number(k.avgMonthly) : null, monthly }];
+    });
+    if (rows.length === 0) {
+      return mcpStructuredError("NO_KEYWORDS", "Pass keywords: [{ keyword, avgMonthly, monthly: { 'YYYY-MM': searches } }].");
+    }
+    const set = await saveDemandRows(user, target.siteId, rows, { source: "MCP", geo: args.geo });
+    return { ok: true, imported: rows.length, total: set.rows.length, geo: set.geo };
+  }
+
+  if (args.action === "demand_refresh") {
+    const named = (args.keywords ?? []).map((k) => (typeof k === "string" ? k : k.keyword ?? "")).filter(Boolean);
+    const list = named.length ? named : await demandKeywordCandidates(target.siteId, target.scope);
+    return { ok: true, ...(await refreshDemandFromAds(user, target.siteId, list, { geo: args.geo })) };
+  }
+
+  const { coverageEnd } = await getGscHistory(target.siteId, { kind: "site" });
+  const queries = await getGscRows(target.siteId, target.scope, "query", addDays(coverageEnd, -27), coverageEnd);
+  const d = await buildDemandBlock(target.siteId, target.scope, queries);
+  return { ...d, keywords: d.keywords.slice(0, 50).map(({ trend: _trend, ...k }) => k) };
 }

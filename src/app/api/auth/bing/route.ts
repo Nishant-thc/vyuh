@@ -26,6 +26,7 @@ export async function GET(request: Request) {
   cookieStore.set("o_plus_bing_oauth_state", state, {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     maxAge: 600,
     path: "/",
   });

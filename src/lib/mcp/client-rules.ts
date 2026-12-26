@@ -23,24 +23,7 @@ export interface ClientMcpRules {
 
 const RULES_PROVIDER = "VYUH_CLIENT_RULES";
 
-export const GOOGLE_SEARCH_UPDATES: Array<{
-  date: string;
-  name: string;
-  category: "Core" | "Spam" | "Helpful Content" | "AI Overviews";
-}> = [
-  { date: "2024-03-05", name: "March 2024 Core & Spam Update", category: "Core" },
-  { date: "2024-05-14", name: "AI Overviews US Rollout", category: "AI Overviews" },
-  { date: "2024-08-15", name: "August 2024 Core Update", category: "Core" },
-  { date: "2024-11-11", name: "November 2024 Core Update", category: "Core" },
-  { date: "2024-12-12", name: "December 2024 Core Update", category: "Core" },
-  { date: "2024-12-19", name: "December 2024 Spam Update", category: "Spam" },
-  { date: "2025-03-13", name: "March 2025 Core Update", category: "Core" },
-  { date: "2025-06-30", name: "June 2025 Core Update", category: "Core" },
-  { date: "2025-08-26", name: "August 2025 Spam Update", category: "Spam" },
-  { date: "2025-12-11", name: "December 2025 Core Update", category: "Core" },
-  { date: "2026-03-19", name: "March 2026 Core Update", category: "Core" },
-  { date: "2026-08-18", name: "August 2026 Core & AI Overviews Expansion", category: "AI Overviews" },
-];
+export { GOOGLE_SEARCH_UPDATES } from "@/lib/semantic/google-updates";
 
 export function getLatestFinalGscDate(): { date: string; timezone: string } {
   // GSC finalizes data ~2-3 days behind in Pacific Time (America/Los_Angeles)

@@ -26,9 +26,12 @@ import { getSeasonalFestiveIntelligence } from "@/lib/semantic/seasonal-festive"
 import { getTrackedGroupDetail } from "@/lib/semantic/tracked-groups";
 
 function escapeDelimited(v: unknown, delimiter: string): string {
-  const s = String(v ?? "");
+  let s = String(v ?? "");
   if (delimiter === "\t") {
     return s.replace(/\t/g, " ").replace(/\r?\n/g, " ");
+  }
+  if (/^[=+@]/.test(s) || /^-[^0-9.]/.test(s)) {
+    s = `'${s}`;
   }
   if (s.includes(",") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`;

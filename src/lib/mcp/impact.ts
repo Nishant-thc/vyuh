@@ -1,7 +1,7 @@
+import { googleUpdatesBetween } from "@/lib/semantic/google-updates";
 import { prisma } from "@/lib/db";
 import type { AuthContext } from "@/lib/auth/rbac";
 import {
-  GOOGLE_SEARCH_UPDATES,
   getLatestFinalGscDate,
   resolveAuthorizedSite,
 } from "@/lib/mcp/client-rules";
@@ -169,9 +169,7 @@ export async function getImpactReport(
     genAiRows.map((g) => [normalizeSiloUrl(g.pageUrl), { clicks: g._sum.clicks ?? 0, impressions: g._sum.impressions ?? 0 }])
   );
 
-  const googleUpdatesInWindow = GOOGLE_SEARCH_UPDATES.filter(
-    (u) => u.date >= (prevStart ?? curStart) && u.date <= curEnd
-  );
+  const googleUpdatesInWindow = googleUpdatesBetween(prevStart ?? curStart, curEnd);
 
   let totalCurClicks = 0;
   let totalPrevClicks = 0;
