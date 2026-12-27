@@ -42,17 +42,15 @@ export default async function ReportDetailPage({
   const days = Math.min(480, Math.max(28, Number(sp.days ?? 125) || 125));
   const timeline = await buildReportTimeline(reportId, { days });
   const scope = timeline.report.scope;
-  const [project, ads] = await Promise.all([
-    buildProjectReport({
-      siteId,
-      reportId,
-      scope: toGscScope(scope),
-      activeCards: scope.cards,
-      projectStart: scope.projectStart,
-      audience: "team",
-    }),
-    getAdsStatus(user.orgId),
-  ]);
+  const project = await buildProjectReport({
+    siteId,
+    reportId,
+    scope: toGscScope(scope),
+    activeCards: scope.cards,
+    projectStart: scope.projectStart,
+    audience: "team",
+  });
+  const ads = await getAdsStatus(user.orgId, project.demand.adsCustomerId ?? undefined);
 
   // Older links use the previous tab names.
   const tabs: Record<string, ReportTab> = { insights: "timeline", timeline: "timeline", cards: "cards", demand: "demand", reporting: "reporting", data: "reporting", wow: "reporting" };

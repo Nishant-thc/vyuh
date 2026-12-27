@@ -79,6 +79,18 @@ export interface ProjectReport {
   impactVisible: boolean;
 }
 
+export interface CompetitorDemandEntry {
+  name: string;
+  isOwnBrand: boolean;
+  terms: string[];
+  latestSearches: number | null;
+  prevSearches: number | null;
+  momPct: number | null;
+  avgMonthly: number;
+  sharePct: number | null;
+  matchedKeywords: number;
+}
+
 export interface DemandBlock {
   hasData: boolean;
   source: DemandSource | null;
@@ -89,6 +101,10 @@ export interface DemandBlock {
   keywords: DemandKeywordView[];
   months: Array<{ month: string; searches: number; clicks: number | null }>;
   keywordsUsed: number;
+  brandTerms?: string[];
+  competitors?: Array<{ name: string; terms: string[] }>;
+  competitorDemand?: CompetitorDemandEntry[];
+  adsCustomerId?: string | null;
 }
 
 export interface ProjectReportInput {
@@ -303,10 +319,105 @@ function mergeByPath(rows: GscRow[]): GscRow[] {
   return Array.from(map.values());
 }
 
+function buildCompetitorDemandList(
+  allRows: Array<{ keyword: string; avgMonthly: number | null; monthly: Record<string, number>; closeVariants?: string[] }>,
+  month: string | undefined,
+  prevMonth: string | undefined,
+  clientName: string,
+  brandTerms: string[],
+  competitors: Array<{ name: string; terms: string[] }>
+): CompetitorDemandEntry[] {
+  const entities: Array<{ name: string; isOwnBrand: boolean; terms: string[] }> = [];
+  if (brandTerms.length > 0) {
+    entities.push({ name: clientName, isOwnBrand: true, terms: brandTerms });
+  }
+  for (const comp of competitors) {
+    if (comp.name.trim()) {
+      entities.push({
+        name: comp.name.trim(),
+        isOwnBrand: false,
+        terms: comp.terms.length > 0 ? comp.terms : [comp.name.trim()],
+      });
+    }
+  }
+  if (entities.length === 0) return [];
+
+  const raw = entities.map((ent) => {
+    const normTerms = new Set(ent.terms.map(normalizeKeyword).filter(Boolean));
+    const matched = allRows.filter((r) => {
+      const k = normalizeKeyword(r.keyword);
+      if (normTerms.has(k)) return true;
+      for (const v of r.closeVariants ?? []) {
+        if (normTerms.has(normalizeKeyword(v))) return true;
+      }
+      return Array.from(normTerms).some((t) => t.length >= 3 && k.includes(t));
+    });
+    const avgMonthly = matched.reduce((s, r) => s + (r.avgMonthly ?? 0), 0);
+    const latestSearches =
+      month && matched.some((r) => r.monthly[month] !== undefined)
+        ? matched.reduce((s, r) => s + (r.monthly[month] ?? 0), 0)
+        : null;
+    const prevSearches =
+      prevMonth && matched.some((r) => r.monthly[prevMonth] !== undefined)
+        ? matched.reduce((s, r) => s + (r.monthly[prevMonth] ?? 0), 0)
+        : null;
+    const momPct =
+      latestSearches !== null && prevSearches !== null && prevSearches > 0
+        ? Math.round(((latestSearches - prevSearches) / prevSearches) * 1000) / 10
+        : null;
+    return {
+      name: ent.name,
+      isOwnBrand: ent.isOwnBrand,
+      terms: ent.terms,
+      latestSearches,
+      prevSearches,
+      momPct,
+      avgMonthly,
+      matchedKeywords: matched.length,
+    };
+  });
+
+  const totalLatest = raw.reduce((s, r) => s + (r.latestSearches ?? r.avgMonthly), 0);
+  return raw.map((r) => {
+    const val = r.latestSearches ?? r.avgMonthly;
+    return {
+      ...r,
+      sharePct: totalLatest > 0 ? Math.round((val / totalLatest) * 1000) / 10 : null,
+    };
+  });
+}
+
 /** Demand is a keyword-level question, so clicks here are for those keywords across the whole site. */
-export async function buildDemandBlock(siteId: string, scope: GscScope, scopeQueries: GscRow[]): Promise<DemandBlock> {
+export async function buildDemandBlock(
+  siteId: string,
+  scope: GscScope,
+  scopeQueries: GscRow[],
+  brandContext?: {
+    clientName: string;
+    brandTerms: string[];
+    competitors: Array<{ name: string; terms: string[] }>;
+    adsCustomerId?: string | null;
+  }
+): Promise<DemandBlock> {
   const set = await getDemandSet(siteId);
-  const empty: DemandBlock = { hasData: false, source: null, updatedAt: null, geo: set?.geo ?? "IN", bucketed: false, summary: null, keywords: [], months: [], keywordsUsed: 0 };
+  const brandMeta = {
+    brandTerms: brandContext?.brandTerms ?? [],
+    competitors: brandContext?.competitors ?? [],
+    adsCustomerId: brandContext?.adsCustomerId ?? null,
+  };
+  const empty: DemandBlock = {
+    hasData: false,
+    source: null,
+    updatedAt: null,
+    geo: set?.geo ?? "IN",
+    bucketed: false,
+    summary: null,
+    keywords: [],
+    months: [],
+    keywordsUsed: 0,
+    ...brandMeta,
+    competitorDemand: [],
+  };
   if (!set || set.rows.length === 0) return empty;
 
   let rows = set.rows;
@@ -314,7 +425,19 @@ export async function buildDemandBlock(siteId: string, scope: GscScope, scopeQue
     const relevant = new Set([...scopeQueries.map((r) => normalizeKeyword(r.key)), ...(scope.kind === "queries" ? scope.items.map(normalizeKeyword) : [])]);
     rows = rows.filter((r) => relevant.has(normalizeKeyword(r.keyword)) || r.closeVariants?.some((v) => relevant.has(normalizeKeyword(v))));
   }
-  if (rows.length === 0) return empty;
+  const allMonths = demandMonths(set.rows);
+  const latestAllMonth = allMonths[allMonths.length - 1];
+  const compDemand = brandContext
+    ? buildCompetitorDemandList(
+        set.rows,
+        latestAllMonth,
+        latestAllMonth ? previousMonth(latestAllMonth) : undefined,
+        brandContext.clientName,
+        brandContext.brandTerms,
+        brandContext.competitors
+      )
+    : [];
+  if (rows.length === 0) return { ...empty, competitorDemand: compDemand };
 
   // Google reports a group of close variants as one volume, so count the group's clicks together too.
   const nameOf = new Map<string, string>();
@@ -330,7 +453,15 @@ export async function buildDemandBlock(siteId: string, scope: GscScope, scopeQue
   const base = { hasData: true, source: set.source, updatedAt: set.updatedAt, geo: set.geo, bucketed: set.bucketed };
   if (!month) {
     const view = buildDemandView(rows, "0000-00", new Map(), new Map());
-    return { ...base, summary: null, keywords: view.keywords.slice(0, 200), months: [], keywordsUsed: 0 };
+    return {
+      ...base,
+      summary: null,
+      keywords: view.keywords.slice(0, 200),
+      months: [],
+      keywordsUsed: 0,
+      ...brandMeta,
+      competitorDemand: compDemand,
+    };
   }
 
   const stats = async (m: string) => {
@@ -350,13 +481,24 @@ export async function buildDemandBlock(siteId: string, scope: GscScope, scopeQue
   };
   const [cur, prev] = await Promise.all([stats(month), stats(previousMonth(month))]);
   const view = buildDemandView(rows, month, cur, prev);
-  const shown = all.filter((m) => m <= month).slice(-13);
+  const shown = all.filter((m) => m <= month).slice(-24);
   const series = demandByMonth(rows, shown);
   return {
     ...base,
     summary: view.summary,
     keywords: view.keywords.slice(0, 200),
     keywordsUsed: series.keywordsUsed,
+    ...brandMeta,
+    competitorDemand: brandContext
+      ? buildCompetitorDemandList(
+          set.rows,
+          month,
+          previousMonth(month),
+          brandContext.clientName,
+          brandContext.brandTerms,
+          brandContext.competitors
+        )
+      : compDemand,
     months: series.months.map((m) => {
       const b = monthBounds(m.month);
       return {
@@ -463,7 +605,16 @@ export async function buildProjectReport(input: ProjectReportInput): Promise<Pro
     .filter((c) => !c.empty || (!untouched && audience === "team"))
     .map((c) => (audience === "client" ? { ...c, action: undefined } : c));
 
-  const demand = await buildDemandBlock(siteId, scope, queries);
+  const competitorDefs = (rules.competitors ?? []).map((name) => ({
+    name,
+    terms: rules.competitorBrandTerms?.[name] ?? [name],
+  }));
+  const demand = await buildDemandBlock(siteId, scope, queries, {
+    clientName: siteRow.client.name,
+    brandTerms: terms,
+    competitors: competitorDefs,
+    adsCustomerId: rules.adsCustomerId ?? null,
+  });
 
   const cp = pctOf(cur.clicks, prev?.clicks ?? null);
   const yp = pctOf(cur.clicks, ly?.clicks ?? null);
@@ -506,10 +657,16 @@ export async function buildProjectReport(input: ProjectReportInput): Promise<Pro
 /** Keywords worth looking up in Keyword Planner for this scope: what it targets, then what it already shows for. */
 export async function demandKeywordCandidates(siteId: string, scope: GscScope): Promise<string[]> {
   const { coverageEnd } = await getGscHistory(siteId, { kind: "site" });
-  const [rows, groups] = await Promise.all([
+  const [rows, groups, siteRow, rules] = await Promise.all([
     getGscRows(siteId, scope, "query", addDays(coverageEnd, -27), coverageEnd),
     prisma.trackedGroup.findMany({ where: { siteId, deletedAt: null }, select: { groupType: true, itemsJson: true, itemsMetaJson: true } }),
+    prisma.site.findUnique({ where: { id: siteId }, include: { client: { select: { brandedTermsJson: true } } } }),
+    getClientMcpRules(siteId),
   ]);
+  const brandTerms = siteRow?.client ? jsonList(siteRow.client.brandedTermsJson) : [];
+  const competitorTerms = (rules.competitors ?? []).flatMap(
+    (name) => rules.competitorBrandTerms?.[name] ?? [name]
+  );
   const targets = groups.flatMap((g) => {
     if (g.groupType === "KEYWORD_GROUP") return jsonList(g.itemsJson);
     try {
@@ -521,6 +678,8 @@ export async function demandKeywordCandidates(siteId: string, scope: GscScope): 
   return Array.from(
     new Set(
       [
+        ...brandTerms,
+        ...competitorTerms,
         ...(scope.kind === "queries" ? scope.items : []),
         ...(scope.kind === "site" ? targets : []),
         ...[...rows].sort((a, b) => b.impressions - a.impressions).slice(0, 400).map((r) => r.key),

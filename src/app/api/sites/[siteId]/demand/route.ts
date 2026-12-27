@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { assertSiteAccess, AuthorizationError, getCurrentUser } from "@/lib/auth/rbac";
 import { DEMAND_GEOS } from "@/lib/connectors/google-ads";
 import type { GscScope } from "@/lib/connectors/gsc-history";
+import { saveClientMcpRules } from "@/lib/mcp/client-rules";
 import { importDemandCsv, refreshDemandFromAds } from "@/lib/semantic/keyword-demand-store";
 import { demandKeywordCandidates } from "@/lib/semantic/project-report";
 import { resolveReportScope, toGscScope } from "@/lib/semantic/report-timeline";
@@ -15,9 +16,50 @@ export async function POST(request: Request, context: { params: Promise<{ siteId
   try {
     const user = await getCurrentUser();
     const { siteId } = await context.params;
-    await assertSiteAccess(user, siteId, "edit_rules");
-    const body = (await request.json()) as { action?: string; text?: string; geo?: string; reportId?: string };
+    const { clientId } = await assertSiteAccess(user, siteId, "edit_rules");
+    const body = (await request.json()) as {
+      action?: string;
+      text?: string;
+      geo?: string;
+      reportId?: string;
+      brandTerms?: string[];
+      competitors?: Array<{ name: string; terms: string[] }>;
+      adsCustomerId?: string;
+    };
     const geo = body.geo && DEMAND_GEOS[body.geo] ? body.geo : undefined;
+
+    if (body.action === "save_brand_competitors") {
+      const brandTerms = Array.isArray(body.brandTerms)
+        ? body.brandTerms.map((t) => String(t).trim()).filter(Boolean).slice(0, 50)
+        : [];
+      const compList = Array.isArray(body.competitors)
+        ? body.competitors
+            .map((c) => ({
+              name: String(c.name ?? "").trim(),
+              terms: Array.isArray(c.terms)
+                ? c.terms.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
+                : [],
+            }))
+            .filter((c) => c.name.length > 0)
+            .slice(0, 15)
+        : [];
+      const competitorBrandTerms: Record<string, string[]> = {};
+      for (const c of compList) {
+        competitorBrandTerms[c.name] = c.terms.length > 0 ? c.terms : [c.name];
+      }
+      await prisma.client.update({
+        where: { id: clientId },
+        data: { brandedTermsJson: JSON.stringify(brandTerms) },
+      });
+      await saveClientMcpRules(user, siteId, {
+        competitors: compList.map((c) => c.name),
+        competitorBrandTerms,
+        ...(body.adsCustomerId !== undefined
+          ? { adsCustomerId: body.adsCustomerId.replace(/\D/g, "") || undefined }
+          : {}),
+      });
+      return NextResponse.json({ ok: true, brandTerms, competitors: compList });
+    }
 
     if (body.action === "import") {
       if (typeof body.text !== "string" || !body.text.trim()) return NextResponse.json({ error: "The file is empty." }, { status: 400 });

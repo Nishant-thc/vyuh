@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { decryptSecret } from "@/lib/crypto";
 import { getFreshGoogleAccessToken } from "@/lib/connectors/google";
 import { looksBucketed, normalizeKeyword, type KeywordDemandRow } from "@/lib/semantic/keyword-demand";
 
@@ -28,6 +29,84 @@ const LANGUAGE_IDS: Record<string, string> = { en: "1000", hi: "1023" };
 
 const digits = (s: string | undefined) => (s ?? "").replace(/\D/g, "");
 
+export interface DiscoveredAdsCustomer {
+  customerId: string;
+  resourceName: string;
+}
+
+export interface AdsAccountCard {
+  id: string;
+  email: string;
+  status: string;
+  needsReauth: boolean;
+  customerIds: string[];
+}
+
+export async function listAccessibleAdsCustomers(
+  accessToken: string
+): Promise<DiscoveredAdsCustomer[]> {
+  const res = await fetch(
+    `https://googleads.googleapis.com/${API_VERSION}/customers:listAccessibleCustomers`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ...(process.env.GOOGLE_ADS_DEVELOPER_TOKEN
+          ? { "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN }
+          : {}),
+      },
+      signal: AbortSignal.timeout(15_000),
+    }
+  );
+  if (!res.ok) return [];
+  const json = (await res.json()) as { resourceNames?: string[] };
+  return (json.resourceNames ?? [])
+    .map((rn) => ({
+      resourceName: rn,
+      customerId: digits(rn.replace(/^customers\//, "")),
+    }))
+    .filter((c) => c.customerId.length > 0);
+}
+
+function parseAdsCustomers(metadataJson: string): string[] {
+  try {
+    const parsed = JSON.parse(metadataJson) as {
+      customers?: Array<{ customerId?: string }>;
+    };
+    return (parsed.customers ?? [])
+      .map((c) => digits(c.customerId))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export async function getAdsAccountsSummary(orgId: string): Promise<AdsAccountCard[]> {
+  const conns = await prisma.sourceConnection.findMany({
+    where: { orgId, provider: GOOGLE_ADS_PROVIDER },
+    orderBy: { updatedAt: "desc" },
+  });
+  return conns.map((c) => {
+    let needsReauth = c.status !== "CONNECTED";
+    if (!needsReauth) {
+      try {
+        const creds = JSON.parse(decryptSecret(c.encryptedCredentials ?? "")) as {
+          refreshToken?: string | null;
+        };
+        if (!creds.refreshToken) needsReauth = true;
+      } catch {
+        needsReauth = true;
+      }
+    }
+    return {
+      id: c.id,
+      email: c.accountEmail,
+      status: c.status,
+      needsReauth,
+      customerIds: parseAdsCustomers(c.metadataJson),
+    };
+  });
+}
+
 export async function getAdsConnection(orgId: string) {
   return prisma.sourceConnection.findFirst({
     where: { orgId, provider: GOOGLE_ADS_PROVIDER },
@@ -35,14 +114,71 @@ export async function getAdsConnection(orgId: string) {
   });
 }
 
-export async function getAdsStatus(orgId: string): Promise<{ connected: boolean; ready: boolean; email: string | null; missing: string | null }> {
-  const conn = await getAdsConnection(orgId);
-  if (!conn) return { connected: false, ready: false, email: null, missing: "Connect a Google Ads account." };
-  if (conn.status !== "CONNECTED") return { connected: false, ready: false, email: conn.accountEmail, missing: "Google Ads sign-in expired. Connect it again." };
-  if (!digits(process.env.GOOGLE_ADS_CUSTOMER_ID)) {
-    return { connected: true, ready: false, email: conn.accountEmail, missing: "Add GOOGLE_ADS_CUSTOMER_ID to the server settings." };
+export async function getAdsStatus(
+  orgId: string,
+  preferredCustomerId?: string
+): Promise<{
+  connected: boolean;
+  ready: boolean;
+  email: string | null;
+  accountCount: number;
+  customerIds: string[];
+  activeCustomerId: string | null;
+  missing: string | null;
+}> {
+  const accounts = await getAdsAccountsSummary(orgId);
+  if (accounts.length === 0) {
+    return {
+      connected: false,
+      ready: false,
+      email: null,
+      accountCount: 0,
+      customerIds: [],
+      activeCustomerId: null,
+      missing: "Connect a Google Ads account.",
+    };
   }
-  return { connected: true, ready: true, email: conn.accountEmail, missing: null };
+  const healthy = accounts.filter((a) => !a.needsReauth);
+  if (healthy.length === 0) {
+    return {
+      connected: false,
+      ready: false,
+      email: accounts[0].email,
+      accountCount: accounts.length,
+      customerIds: [],
+      activeCustomerId: null,
+      missing: "Google Ads sign-in expired. Connect it again.",
+    };
+  }
+  const allCustomerIds = Array.from(
+    new Set(healthy.flatMap((a) => a.customerIds))
+  );
+  const activeCustomerId =
+    digits(preferredCustomerId) ||
+    digits(process.env.GOOGLE_ADS_CUSTOMER_ID) ||
+    allCustomerIds[0] ||
+    "";
+  if (!activeCustomerId) {
+    return {
+      connected: true,
+      ready: false,
+      email: healthy[0].email,
+      accountCount: healthy.length,
+      customerIds: allCustomerIds,
+      activeCustomerId: null,
+      missing:
+        "No Google Ads customer ID found on the connected account. Add your 10-digit Customer ID in Brand & Competitor settings or GOOGLE_ADS_CUSTOMER_ID.",
+    };
+  }
+  return {
+    connected: true,
+    ready: true,
+    email: healthy[0].email,
+    accountCount: healthy.length,
+    customerIds: allCustomerIds,
+    activeCustomerId,
+    missing: null,
+  };
 }
 
 const MONTH_INDEX = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
@@ -107,15 +243,28 @@ export function explainAdsError(status: number, raw: string): string {
   return `Google Ads returned an error (${status}).`;
 }
 
-export async function fetchKeywordHistory(orgId: string, keywords: string[], opts: { geo: string; language: string }): Promise<{ rows: KeywordDemandRow[]; bucketed: boolean }> {
-  const status = await getAdsStatus(orgId);
+export async function fetchKeywordHistory(
+  orgId: string,
+  keywords: string[],
+  opts: {
+    geo: string;
+    language: string;
+    customerId?: string;
+    loginCustomerId?: string;
+  }
+): Promise<{ rows: KeywordDemandRow[]; bucketed: boolean }> {
+  const status = await getAdsStatus(orgId, opts.customerId);
   if (!status.ready) throw new Error(status.missing ?? "Google Ads isn't ready.");
-  const conn = (await getAdsConnection(orgId))!;
-  const accessToken = await getFreshGoogleAccessToken(conn.id);
-  const customerId = digits(process.env.GOOGLE_ADS_CUSTOMER_ID);
-  const loginId = digits(process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID);
+  const conns = await prisma.sourceConnection.findMany({
+    where: { orgId, provider: GOOGLE_ADS_PROVIDER, status: "CONNECTED" },
+    orderBy: { updatedAt: "desc" },
+  });
+  if (conns.length === 0) throw new Error("Connect a Google Ads account.");
+
   const geo = DEMAND_GEOS[opts.geo] ?? DEMAND_GEOS.IN;
-  const list = Array.from(new Set(keywords.map(normalizeKeyword))).filter((k) => k && k.length <= 80 && k.split(" ").length <= 10).slice(0, MAX_KEYWORDS);
+  const list = Array.from(new Set(keywords.map(normalizeKeyword)))
+    .filter((k) => k && k.length <= 80 && k.split(" ").length <= 10)
+    .slice(0, MAX_KEYWORDS);
   if (list.length === 0) throw new Error("There are no keywords to look up.");
 
   // Ask for 24 months so last year's same month is always there.
@@ -124,30 +273,63 @@ export async function fetchKeywordHistory(orgId: string, keywords: string[], opt
   const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
   const ym = (d: Date) => ({ year: d.getUTCFullYear(), month: MONTH_INDEX[d.getUTCMonth()] });
 
-  const res = await fetch(`https://googleads.googleapis.com/${API_VERSION}/customers/${customerId}:generateKeywordHistoricalMetrics`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...(process.env.GOOGLE_ADS_DEVELOPER_TOKEN ? { "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN } : {}),
-      ...(loginId ? { "login-customer-id": loginId } : {}),
-    },
-    body: JSON.stringify({
-      keywords: list,
-      language: `languageConstants/${LANGUAGE_IDS[opts.language] ?? LANGUAGE_IDS.en}`,
-      geoTargetConstants: [`geoTargetConstants/${geo.id}`],
-      keywordPlanNetwork: "GOOGLE_SEARCH",
-      historicalMetricsOptions: { yearMonthRange: { start: ym(from), end: ym(to) } },
-    }),
-    signal: AbortSignal.timeout(45_000),
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    if (res.status === 401) {
-      await prisma.sourceConnection.update({ where: { id: conn.id }, data: { status: "NEEDS_RECONNECT" } }).catch(() => null);
+  let lastError: Error | null = null;
+  for (const conn of conns) {
+    const connCustomers = parseAdsCustomers(conn.metadataJson);
+    const customerId =
+      digits(opts.customerId) ||
+      digits(process.env.GOOGLE_ADS_CUSTOMER_ID) ||
+      connCustomers[0] ||
+      status.activeCustomerId ||
+      "";
+    if (!customerId) continue;
+
+    const loginId =
+      digits(opts.loginCustomerId) ||
+      digits(process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID);
+
+    try {
+      const accessToken = await getFreshGoogleAccessToken(conn.id);
+      const res = await fetch(
+        `https://googleads.googleapis.com/${API_VERSION}/customers/${customerId}:generateKeywordHistoricalMetrics`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+            ...(process.env.GOOGLE_ADS_DEVELOPER_TOKEN
+              ? { "developer-token": process.env.GOOGLE_ADS_DEVELOPER_TOKEN }
+              : {}),
+            ...(loginId ? { "login-customer-id": loginId } : {}),
+          },
+          body: JSON.stringify({
+            keywords: list,
+            language: `languageConstants/${LANGUAGE_IDS[opts.language] ?? LANGUAGE_IDS.en}`,
+            geoTargetConstants: [`geoTargetConstants/${geo.id}`],
+            keywordPlanNetwork: "GOOGLE_SEARCH",
+            historicalMetricsOptions: { yearMonthRange: { start: ym(from), end: ym(to) } },
+          }),
+          signal: AbortSignal.timeout(45_000),
+        }
+      );
+      const text = await res.text();
+      if (!res.ok) {
+        if (res.status === 401) {
+          await prisma.sourceConnection
+            .update({ where: { id: conn.id }, data: { status: "NEEDS_RECONNECT" } })
+            .catch(() => null);
+        }
+        lastError = new Error(explainAdsError(res.status, text));
+        continue;
+      }
+      const rows = mapAdsResults(
+        (JSON.parse(text) as { results?: AdsResult[] }).results ?? [],
+        list
+      );
+      return { rows, bucketed: looksBucketed(rows) };
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error("Google Ads request failed.");
     }
-    throw new Error(explainAdsError(res.status, text));
   }
-  const rows = mapAdsResults((JSON.parse(text) as { results?: AdsResult[] }).results ?? [], list);
-  return { rows, bucketed: looksBucketed(rows) };
+  throw lastError ?? new Error("Google Ads isn't ready.");
 }

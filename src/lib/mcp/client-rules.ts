@@ -18,6 +18,9 @@ export interface ClientMcpRules {
   sepSheetUrl?: string;
   monthlyReportSheetUrl?: string;
   competitors?: string[];
+  competitorBrandTerms?: Record<string, string[]>;
+  adsCustomerId?: string;
+  adsLoginCustomerId?: string;
   updatedAt?: string;
 }
 

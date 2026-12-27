@@ -12,7 +12,7 @@ import {
   GOOGLE_OAUTH_SCOPES,
   listGoogleProperties,
 } from "@/lib/connectors/google";
-import { GOOGLE_ADS_PROVIDER } from "@/lib/connectors/google-ads";
+import { GOOGLE_ADS_PROVIDER, listAccessibleAdsCustomers } from "@/lib/connectors/google-ads";
 import { isBingOAuthConfigured } from "@/lib/connectors/bing";
 import { autoImportGoogleSitesForOrg } from "@/lib/connectors/auto-import";
 
@@ -54,18 +54,34 @@ export async function GET(request: Request) {
     if (state.startsWith("ads:")) {
       const user = await getCurrentUser();
       assertPermission(user, "manage_sources");
+      const prev = await prisma.sourceConnection.findFirst({
+        where: { orgId: user.orgId, provider: GOOGLE_ADS_PROVIDER, accountEmail: exchanged.email },
+        select: { id: true, encryptedCredentials: true },
+      });
+      let preservedRefresh = exchanged.refreshToken;
+      if (!preservedRefresh && prev?.encryptedCredentials) {
+        try {
+          const parsed = JSON.parse(decryptSecret(prev.encryptedCredentials)) as { refreshToken?: string | null };
+          if (parsed.refreshToken) preservedRefresh = parsed.refreshToken;
+        } catch {
+          // ignore
+        }
+      }
       const encryptedCredentials = encryptSecret(
         JSON.stringify({
           accessToken: exchanged.accessToken,
-          refreshToken: exchanged.refreshToken,
+          refreshToken: preservedRefresh,
           expiresAt: Date.now() + exchanged.expiresIn * 1000,
         })
       );
-      const prev = await prisma.sourceConnection.findFirst({
-        where: { orgId: user.orgId, provider: GOOGLE_ADS_PROVIDER, accountEmail: exchanged.email },
-        select: { id: true },
-      });
-      const data = { status: "CONNECTED", errorMessage: null, lastSuccessAt: new Date(), encryptedCredentials };
+      const customers = await listAccessibleAdsCustomers(exchanged.accessToken).catch(() => []);
+      const data = {
+        status: "CONNECTED",
+        errorMessage: null,
+        lastSuccessAt: new Date(),
+        encryptedCredentials,
+        metadataJson: JSON.stringify({ customers, discoveredAt: new Date().toISOString() }),
+      };
       if (prev) {
         await prisma.sourceConnection.update({ where: { id: prev.id }, data });
       } else {
@@ -86,10 +102,14 @@ export async function GET(request: Request) {
         channel: "UI",
         action: "GOOGLE_ADS_CONNECTED",
         target: exchanged.email,
-        metadata: {},
+        metadata: { customerCount: customers.length },
       });
+      const msg =
+        customers.length > 0
+          ? `Google Ads (${exchanged.email}) connected with ${customers.length} customer ID(s). Open any report's Search demand tab to pull volumes.`
+          : `Google Ads (${exchanged.email}) connected. Open a report's Search demand tab to get volumes.`;
       return NextResponse.redirect(
-        `${baseUrl}/connect?info=${encodeURIComponent("Google Ads connected. Open a report's Search demand tab to get volumes.")}`
+        `${baseUrl}/connect?ads=connected&info=${encodeURIComponent(msg)}`
       );
     }
     const props = await listGoogleProperties(exchanged.accessToken);

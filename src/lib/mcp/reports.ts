@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
+import { getClientMcpRules } from "@/lib/mcp/client-rules";
 import { resolveAuthorizedSite } from "@/lib/mcp/client-rules";
 import { createUndoToken, mcpStructuredError } from "@/lib/mcp/undo";
 import { buildReportTimeline, evaluateReportEvents, type CustomReportCardSpec } from "@/lib/semantic/report-timeline";
@@ -586,8 +587,23 @@ export async function manageMcpDemand(
     return { ok: true, ...(await refreshDemandFromAds(user, target.siteId, list, { geo: args.geo })) };
   }
 
-  const { coverageEnd } = await getGscHistory(target.siteId, { kind: "site" });
+  const [{ coverageEnd }, siteRow, rules] = await Promise.all([
+    getGscHistory(target.siteId, { kind: "site" }),
+    prisma.site.findUnique({ where: { id: target.siteId }, include: { client: { select: { name: true, brandedTermsJson: true } } } }),
+    getClientMcpRules(target.siteId),
+  ]);
   const queries = await getGscRows(target.siteId, target.scope, "query", addDays(coverageEnd, -27), coverageEnd);
-  const d = await buildDemandBlock(target.siteId, target.scope, queries);
+  let brandTerms: string[] = [];
+  try {
+    brandTerms = siteRow?.client ? (JSON.parse(siteRow.client.brandedTermsJson) as string[]) : [];
+  } catch {
+    brandTerms = [];
+  }
+  const d = await buildDemandBlock(target.siteId, target.scope, queries, siteRow?.client ? {
+    clientName: siteRow.client.name,
+    brandTerms,
+    competitors: (rules.competitors ?? []).map((name) => ({ name, terms: rules.competitorBrandTerms?.[name] ?? [name] })),
+    adsCustomerId: rules.adsCustomerId ?? null,
+  } : undefined);
   return { ...d, keywords: d.keywords.slice(0, 50).map(({ trend: _trend, ...k }) => k) };
 }

@@ -8,7 +8,15 @@ import type { DemandBlock } from "@/lib/semantic/project-report";
 import { formatCompact } from "@/components/v4/format";
 import { btn, btnDark, DOWN, fmtDay, fmtInt, fmtMonth, fmtPct, panel, Sparkline, UP } from "./ui";
 
-export interface AdsStatus { connected: boolean; ready: boolean; email: string | null; missing: string | null }
+export interface AdsStatus {
+  connected: boolean;
+  ready: boolean;
+  email: string | null;
+  accountCount?: number;
+  customerIds?: string[];
+  activeCustomerId?: string | null;
+  missing: string | null;
+}
 
 const GEOS: Array<[string, string]> = [["IN", "India"], ["US", "United States"], ["GB", "United Kingdom"], ["AE", "United Arab Emirates"], ["CA", "Canada"], ["AU", "Australia"]];
 const STORY_COLOR: Record<DemandStory, { c: string; t: string }> = {
@@ -28,10 +36,65 @@ export function SearchDemand({ demand, siteId, reportId, ads, readOnly }: { dema
   const router = useRouter();
   const file = useRef<HTMLInputElement>(null);
   const [geo, setGeo] = useState(demand.geo);
-  const [busy, setBusy] = useState<"import" | "refresh" | null>(null);
+  const [busy, setBusy] = useState<"import" | "refresh" | "brand" | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [story, setStory] = useState<DemandStory | "ALL">("ALL");
+  const [editBrand, setEditBrand] = useState(false);
+  const [brandInput, setBrandInput] = useState((demand.brandTerms ?? []).join(", "));
+  const [compInput, setCompInput] = useState(
+    (demand.competitors ?? [])
+      .map((c) => `${c.name}: ${c.terms.join(", ")}`)
+      .join("\n")
+  );
+  const [customerIdInput, setCustomerIdInput] = useState(
+    demand.adsCustomerId ?? ads?.activeCustomerId ?? ""
+  );
   const geoName = GEOS.find(([g]) => g === demand.geo)?.[1] ?? demand.geo;
+
+  async function saveBrandCompetitors(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy("brand");
+    setMessage(null);
+    const brandTerms = brandInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const competitors = compInput
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [namePart, termsPart] = line.split(":");
+        const name = (namePart ?? "").trim();
+        const terms = (termsPart ?? namePart ?? "")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        return { name, terms };
+      })
+      .filter((c) => c.name.length > 0);
+    const res = await fetch(`/api/sites/${siteId}/demand`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "save_brand_competitors",
+        brandTerms,
+        competitors,
+        adsCustomerId: customerIdInput,
+      }),
+    }).catch(() => null);
+    const json = (await res?.json().catch(() => null)) as { error?: string } | null;
+    setBusy(null);
+    if (!res?.ok) {
+      return setMessage({ ok: false, text: json?.error ?? "Couldn't save brand & competitor terms." });
+    }
+    setEditBrand(false);
+    setMessage({
+      ok: true,
+      text: "Saved brand & competitor variations. Click Get from Google Ads or import a Keyword Planner file to compare demand.",
+    });
+    router.refresh();
+  }
 
   async function send(action: "import" | "refresh", text?: string) {
     setBusy(action);
@@ -52,13 +115,65 @@ export function SearchDemand({ demand, siteId, reportId, ads, readOnly }: { dema
         <button type="button" className={ads?.ready ? btn : btnDark} disabled={busy !== null} onClick={() => file.current?.click()}><Upload className="h-3.5 w-3.5" aria-hidden />{busy === "import" ? "Importing" : "Import file"}</button>
         {ads?.ready ? (
           <button type="button" className={btnDark} disabled={busy !== null} onClick={() => send("refresh")}><RefreshCw className="h-3.5 w-3.5" aria-hidden />{busy === "refresh" ? "Getting volumes" : "Get from Google Ads"}</button>
-        ) : !ads?.connected ? (
-          <a className={btn} href="/api/auth/google?product=ads">Connect Google Ads</a>
-        ) : null}
+        ) : (
+          <a className={btn} href="/api/auth/google?product=ads">{ads?.connected ? "Add / Reconnect Ads Account" : "Connect Google Ads"}</a>
+        )}
+        <button type="button" className={btn} disabled={busy !== null} onClick={() => setEditBrand((v) => !v)}>
+          {editBrand ? "Close Brand & Competitors" : "Brand & Competitors"}
+        </button>
       </div>
+      {ads?.connected && ads.ready && (
+        <p className="mt-1.5 text-[12px] text-[#6B6A64]">
+          Connected: {ads.accountCount ?? 1} Google Ads account{(ads.accountCount ?? 1) === 1 ? "" : "s"}
+          {ads.activeCustomerId ? ` · Customer ID ${ads.activeCustomerId}` : ""}
+          {" · "}
+          <a href="/api/auth/google?product=ads" className="underline hover:text-[#141413]">Add another Ads account</a>
+        </p>
+      )}
       {ads?.connected && !ads.ready && <p className="mt-2 text-[13px] text-[#7A5A0A]">{ads.missing}</p>}
       {message && <p role={message.ok ? "status" : "alert"} className="mt-2 max-w-[70ch] text-[13px]" style={{ color: message.ok ? UP : DOWN }}>{message.text}</p>}
       {demand.hasData && geo !== demand.geo && <p className="mt-2 text-[13px] text-[#7A5A0A]">Volumes for a new market replace the {geoName} volumes.</p>}
+      {editBrand && (
+        <form onSubmit={saveBrandCompetitors} className="mt-4 rounded-lg border border-[#E5E2D9] bg-[#FAF8F4] p-4 space-y-3 text-[13px]">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="block font-medium text-[#141413] mb-1">Your Brand Variations (comma-separated)</span>
+              <input
+                type="text"
+                value={brandInput}
+                onChange={(e) => setBrandInput(e.target.value)}
+                placeholder="e.g. mg motor, mg hector, morris garages"
+                className="w-full rounded-lg border border-[#DCD7CA] bg-white px-3 py-1.5 text-[13px]"
+              />
+            </label>
+            <label className="block">
+              <span className="block font-medium text-[#141413] mb-1">Google Ads Customer ID (optional override)</span>
+              <input
+                type="text"
+                value={customerIdInput}
+                onChange={(e) => setCustomerIdInput(e.target.value)}
+                placeholder={ads?.customerIds?.[0] ? `Auto: ${ads.customerIds[0]}` : "10-digit ID e.g. 1234567890"}
+                className="w-full rounded-lg border border-[#DCD7CA] bg-white px-3 py-1.5 text-[13px]"
+              />
+            </label>
+          </div>
+          <label className="block">
+            <span className="block font-medium text-[#141413] mb-1">Competitors &amp; Brand Variations (one per line: Name: term1, term2)</span>
+            <textarea
+              rows={3}
+              value={compInput}
+              onChange={(e) => setCompInput(e.target.value)}
+              placeholder={"Hyundai: hyundai india, hyundai creta\nTata Motors: tata motors, tata nexxus"}
+              className="w-full rounded-lg border border-[#DCD7CA] bg-white px-3 py-1.5 text-[13px]"
+            />
+          </label>
+          <div className="flex items-center gap-2">
+            <button type="submit" disabled={busy !== null} className={btnDark}>
+              {busy === "brand" ? "Saving..." : "Save Brand & Competitors"}
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 
@@ -131,6 +246,59 @@ export function SearchDemand({ demand, siteId, reportId, ads, readOnly }: { dema
         </div>
         <p className="border-t border-[#EFECE4] bg-[#FAF8F4] px-5 py-2 text-[12px] text-[#6B6A64] md:px-6">Clicks are for these keywords across the whole site in {geoName}. Google groups close variants, so volumes are approximate.</p>
       </div>
+
+      {(demand.competitorDemand?.length ?? 0) > 0 && (
+        <div className={`${panel} px-5 py-5 md:px-6 space-y-3`}>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <p className="font-serif-display text-[20px] text-[#141413]">Brand vs. Competitor Search Demand</p>
+              <p className="text-[12px] text-[#6B6A64]">
+                Combined monthly search demand across your brand variations and configured competitors in {geoName}.
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead className="border-b border-[#EFECE4] text-[12px] text-[#6B6A64]">
+                <tr>
+                  <th className="py-2 text-left font-normal">Brand / Competitor</th>
+                  <th className="py-2 pl-4 text-left font-normal">Tracked Variations</th>
+                  <th className="py-2 pl-4 text-right font-normal">Monthly Searches</th>
+                  <th className="py-2 pl-4 text-right font-normal">Share of Demand</th>
+                  <th className="py-2 pl-4 text-right font-normal">MoM Trend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {demand.competitorDemand!.map((c) => (
+                  <tr key={c.name} className="border-t border-[#F1EDE4]">
+                    <td className="py-2.5 font-medium text-[#141413]">
+                      {c.name}
+                      {c.isOwnBrand && (
+                        <span className="ml-2 rounded-full bg-[#E4F3EA] px-2 py-0.5 text-[10px] font-semibold text-[#186A3B]">
+                          Your Brand
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pl-4 text-[12px] text-[#5C5B55]">
+                      {c.terms.slice(0, 4).join(", ")}
+                      {c.terms.length > 4 ? ` +${c.terms.length - 4}` : ""}
+                    </td>
+                    <td className="py-2.5 pl-4 text-right tabular-nums">
+                      {c.latestSearches !== null ? fmtInt(c.latestSearches) : c.avgMonthly > 0 ? fmtInt(c.avgMonthly) : "–"}
+                    </td>
+                    <td className="py-2.5 pl-4 text-right tabular-nums">
+                      {c.sharePct !== null ? `${c.sharePct.toFixed(1)}%` : "–"}
+                    </td>
+                    <td className="py-2.5 pl-4 text-right">
+                      <Pct v={c.momPct} neutral />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

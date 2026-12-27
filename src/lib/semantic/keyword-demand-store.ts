@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { assertSiteAccess, type AuthContext } from "@/lib/auth/rbac";
 import { recordAuditEvent } from "@/lib/audit";
 import { fetchKeywordHistory } from "@/lib/connectors/google-ads";
+import { getClientMcpRules } from "@/lib/mcp/client-rules";
 import {
   looksBucketed,
   mergeDemandRows,
@@ -98,10 +99,15 @@ export async function importDemandCsv(user: AuthContext, siteId: string, text: s
 
 export async function refreshDemandFromAds(user: AuthContext, siteId: string, keywords: string[], opts: { geo?: string; language?: string }) {
   await assertSiteAccess(user, siteId, "edit_rules");
-  const prev = await getDemandSet(siteId);
+  const [prev, rules] = await Promise.all([getDemandSet(siteId), getClientMcpRules(siteId)]);
   const geo = opts.geo ?? prev?.geo ?? "IN";
   const language = opts.language ?? prev?.language ?? "en";
-  const { rows, bucketed } = await fetchKeywordHistory(user.orgId, keywords, { geo, language });
+  const { rows, bucketed } = await fetchKeywordHistory(user.orgId, keywords, {
+    geo,
+    language,
+    customerId: rules.adsCustomerId,
+    loginCustomerId: rules.adsLoginCustomerId,
+  });
   const set = await saveDemandRows(user, siteId, rows, { source: "GOOGLE_ADS_API", geo, language, bucketed });
   return { imported: rows.length, total: set.rows.length, warnings: bucketed ? ["Volumes are rounded because this Ads account has little spend."] : [] };
 }

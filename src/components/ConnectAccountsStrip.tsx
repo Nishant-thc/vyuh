@@ -9,7 +9,9 @@ import {
 import { sendCloudflareAccessRequestAction } from "@/app/connect/cloudflare-request-actions";
 import { buildCloudflareReadOnlyTemplateUrl } from "@/lib/connectors/cloudflare-template";
 import type { ConnectedAccountCard } from "@/components/UnifiedAgencyAccountsBar";
+import type { AdsAccountCard } from "@/lib/connectors/google-ads";
 import {
+  BarChart3,
   CheckCircle2,
   Cloud,
   ExternalLink,
@@ -22,6 +24,7 @@ import {
 
 export function ConnectAccountsStrip({
   googleAccounts,
+  googleAdsAccounts = [],
   googleConfigured,
   bingSiteCount,
   cloudflareZoneCount,
@@ -30,6 +33,7 @@ export function ConnectAccountsStrip({
   autoOpenCloudflare = false,
 }: {
   googleAccounts: ConnectedAccountCard[];
+  googleAdsAccounts?: AdsAccountCard[];
   googleConfigured: boolean;
   bingSiteCount: number;
   cloudflareZoneCount: number;
@@ -89,7 +93,7 @@ export function ConnectAccountsStrip({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* 1. Google (GSC + GA4) */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs flex flex-col justify-between gap-3">
           <div className="space-y-2">
@@ -169,6 +173,71 @@ export function ConnectAccountsStrip({
             >
               <MailPlus className="h-3.5 w-3.5" />
               {googleAccounts.length > 0 ? "+ Add Another Google Email" : "Connect Google Account"}
+            </a>
+          )}
+        </div>
+
+        {/* 1b. Google Ads (Keyword Planner) */}
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs flex flex-col justify-between gap-3">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <BarChart3 className="h-4 w-4 text-amber-600" />
+                Google Ads (Keyword Planner)
+              </div>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800">
+                {googleAdsAccounts.length} Account{googleAdsAccounts.length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            {googleAdsAccounts.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                Connect one or more Google Ads accounts to pull search volume &amp; competitor demand trends directly.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
+                {googleAdsAccounts.map((acc) => (
+                  <div
+                    key={acc.id}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                      acc.needsReauth
+                        ? "border-amber-300 bg-amber-50/70"
+                        : "border-slate-200 bg-slate-50/70"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-800 truncate">{acc.email}</span>
+                      {acc.needsReauth ? (
+                        <a
+                          href={`/api/auth/google?product=ads&login_hint=${encodeURIComponent(acc.email)}`}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-900 text-white hover:bg-amber-800 shrink-0"
+                        >
+                          Sign in again
+                        </a>
+                      ) : (
+                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800 shrink-0">
+                          Healthy
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
+                      {acc.customerIds.length > 0
+                        ? `IDs: ${acc.customerIds.join(", ")}`
+                        : "Connected (set Customer ID in report if needed)"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {googleConfigured && (
+            <a
+              href="/api/auth/google?product=ads"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+            >
+              <MailPlus className="h-3.5 w-3.5" />
+              {googleAdsAccounts.length > 0 ? "+ Add Another Ads Account" : "Connect Google Ads"}
             </a>
           )}
         </div>

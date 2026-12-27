@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth/rbac";
 import { decryptSecret } from "@/lib/crypto";
 import { isGoogleOAuthConfigured } from "@/lib/connectors/google";
+import { getAdsAccountsSummary } from "@/lib/connectors/google-ads";
 import type {
   DiscoveredGa4Property,
   DiscoveredGscProperty,
@@ -32,7 +33,7 @@ export default async function ConnectSourcesPage({
   const sp = await searchParams;
   const user = await getCurrentUser();
 
-  const [sites, connections] = await Promise.all([
+  const [sites, connections, googleAdsAccounts] = await Promise.all([
     prisma.site.findMany({
       where: { clientId: { in: user.authorizedClientIds } },
       include: { client: true },
@@ -42,6 +43,7 @@ export default async function ConnectSourcesPage({
       where: { orgId: user.orgId },
       orderBy: { updatedAt: "desc" },
     }),
+    getAdsAccountsSummary(user.orgId),
   ]);
 
   const allGsc: DiscoveredGscProperty[] = [];
@@ -158,9 +160,10 @@ export default async function ConnectSourcesPage({
         </div>
       )}
 
-      {/* 1. Compact 3-Card Platform Accounts Strip */}
+      {/* 1. Compact Platform Accounts Strip */}
       <ConnectAccountsStrip
         googleAccounts={googleAccountCards}
+        googleAdsAccounts={googleAdsAccounts}
         googleConfigured={isGoogleOAuthConfigured()}
         bingSiteCount={allBing.length}
         cloudflareZoneCount={allCfZones.length}
